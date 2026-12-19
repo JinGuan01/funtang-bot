@@ -123,6 +123,23 @@ export interface LedgerEvent {
   note: string;
 }
 
+export interface DailyAccountRow {
+  address: string;
+  label: string;
+  faction: string;
+  sect: number;
+  rounds: number;
+  winFlags: number;
+  loseFlags: number;
+  stakeCostFT: number;
+  matchEarnFT: number;
+  lineageFT: number;
+  bannerReleaseFT: number;
+  stipendFT: number;
+  sectPrizeFT: number;
+  netProfitFT: number;
+}
+
 export interface DailyLedger {
   day: string;
   dayIndex: number;
@@ -148,6 +165,7 @@ export interface DailyLedger {
   cumNetCostFT: number;
   claimedFT: number;
   netDeltaFT: string;
+  accounts?: DailyAccountRow[];
 }
 
 export interface AccountLedger {

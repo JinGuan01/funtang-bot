@@ -58,8 +58,9 @@ type DailyLedger struct {
 	TotalIncomeFT   float64 `json:"totalIncomeFT"`   // 当日总收益（各项收入之和）
 	NetProfitFT     float64 `json:"netProfitFT"`     // 当日净盈亏 = 当日总收益 - 质押投入消耗
 	CumNetCostFT    float64 `json:"cumNetCostFT"`    // 累计净消耗 = 累计投入 - 累计总收益
-	ClaimedFT       float64 `json:"claimedFT"`       // 当日已链上领取记录
-	NetDeltaFT      string  `json:"netDeltaFT"`      // 兼容旧字段（格式化后的当日净盈亏）
+	ClaimedFT       float64           `json:"claimedFT"`       // 当日已链上领取记录
+	NetDeltaFT      string            `json:"netDeltaFT"`      // 兼容旧字段（格式化后的当日净盈亏）
+	Accounts        []DailyAccountRow `json:"accounts,omitempty"`
 }
 
 type LedgerData struct {
@@ -311,6 +312,130 @@ func (l *LedgerStore) ObserveSnapshot(rows []*Pulse, masterAddr common.Address) 
 	dl.TotalIncomeFT = totalIncomeFT
 	dl.NetProfitFT = netProfitFT
 	dl.NetDeltaFT = fmtSignedFloat(netProfitFT)
+
+	l.saveLocked()
+}
+
+// ApplyOnChainHistory backfills and refreshes all historical days (including yesterday and earlier banner days)
+// plus per-account breakdowns for every day directly from BannerLedger & LineageLedger.
+func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, rows []*Pulse, masterAddr common.Address) {
+	if len(hist) == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	todayDay := uint64(time.Now().UTC().Unix() / 86400)
+	byAddr := make(map[string]*Pulse, len(rows))
+	var currentRemFT float64
+	var totalWinAll, totalLoseAll, activeBannersAll int
+	for _, r := range rows {
+		if r == nil || !r.InRoster {
+			continue
+		}
+		byAddr[strings.ToLower(r.Who.Hex())] = r
+		currentRemFT += weiToFloat(r.Wallet) + weiToFloat(r.ArenaClaimable)
+		totalWinAll += int(r.WinFlags)
+		totalLoseAll += int(r.LoseFlags)
+		activeBannersAll += int(r.ActiveBanners)
+	}
+
+	// Sort days ascending to compute running total flags per day
+	dayList := make([]uint64, 0, len(hist))
+	for d := range hist {
+		dayList = append(dayList, d)
+	}
+	sort.Slice(dayList, func(i, j int) bool { return dayList[i] < dayList[j] })
+
+	// Track per-account cumulative net profit across all historical days
+	acctCumNet := map[string]float64{}
+	var runWin, runLose int
+
+	for _, d := range dayList {
+		accts := hist[d]
+		dayStr := dayIndexToString(d)
+		var (
+			baseR, extraR, totR, discR int
+			wToday, lToday             int
+			stakeCost, matchEarn       float64
+			selfLin, discAward         float64
+			bannerRel, stipend, sect   float64
+		)
+
+		for _, a := range accts {
+			totR += a.Rounds
+			if a.Rounds > baseDailyCap {
+				baseR += baseDailyCap
+				extraR += a.Rounds - baseDailyCap
+			} else {
+				baseR += a.Rounds
+			}
+			wToday += a.WinFlags
+			lToday += a.LoseFlags
+			stakeCost += a.StakeCostFT
+			matchEarn += a.MatchEarnFT
+			selfLin += a.LineageFT
+			bannerRel += a.BannerReleaseFT
+			stipend += a.StipendFT
+			sect += a.SectPrizeFT
+
+			p := byAddr[strings.ToLower(a.Address)]
+			if isDiscipleOf(p, masterAddr) {
+				discR += a.Rounds
+			}
+			acctCumNet[strings.ToLower(a.Address)] += a.NetProfitFT
+		}
+		discAward = float64(discR) * 0.12
+		runWin += wToday
+		runLose += lToday
+
+		totalIncome := matchEarn + bannerRel + selfLin + discAward + stipend + sect
+		netProfit := totalIncome - stakeCost
+
+		dl := l.data.Days[dayStr]
+		if dl == nil {
+			dl = &DailyLedger{Day: dayStr}
+			l.data.Days[dayStr] = dl
+		}
+		if d == todayDay {
+			dl.RemainingFT = currentRemFT
+			dl.ActiveBanners = activeBannersAll
+			if totalWinAll > runWin {
+				runWin = totalWinAll
+			}
+			if totalLoseAll > runLose {
+				runLose = totalLoseAll
+			}
+		}
+		dl.BaseRounds = baseR
+		dl.ExtraRounds = extraR
+		dl.TotalRounds = totR
+		dl.WinFlagsToday = wToday
+		dl.LoseFlagsToday = lToday
+		dl.TotalWinFlags = runWin
+		dl.TotalLoseFlags = runLose
+		dl.StakeCostFT = stakeCost
+		dl.MatchEarnFT = matchEarn
+		dl.BannerReleaseFT = bannerRel
+		dl.BannerSource = "链上"
+		dl.SelfLineageFT = selfLin
+		dl.DiscipleAwardFT = discAward
+		dl.StipendFT = stipend
+		dl.SectPrizeFT = sect
+		dl.TotalIncomeFT = totalIncome
+		dl.NetProfitFT = netProfit
+		dl.NetDeltaFT = fmtSignedFloat(netProfit)
+		dl.Accounts = accts
+	}
+
+	for addrLower, cumNet := range acctCumNet {
+		al := l.data.Accounts[addrLower]
+		if al == nil {
+			al = &AccountLedger{Address: addrLower, ClaimedWei: "0"}
+			l.data.Accounts[addrLower] = al
+		}
+		al.NetFT = fmtSignedFloat(cumNet)
+	}
 
 	l.saveLocked()
 }

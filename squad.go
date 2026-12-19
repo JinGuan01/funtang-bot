@@ -34,7 +34,9 @@ type Squad struct {
 
 const viewsHelperABI = `[
   {"inputs":[{"name":"player","type":"address"}],"name":"previewMiningRights","outputs":[{"name":"amount","type":"uint256"},{"name":"status","type":"uint8"}],"stateMutability":"nonpayable","type":"function"},
-  {"inputs":[{"name":"player","type":"address"},{"name":"offset","type":"uint256"},{"name":"limit","type":"uint256"}],"name":"previewBannerProgress","outputs":[{"name":"total","type":"uint256"},{"components":[{"name":"bannerId","type":"uint256"},{"name":"miningRights","type":"uint256"},{"name":"releaseDays","type":"uint256"},{"name":"activeDays","type":"uint256"},{"name":"claimed","type":"uint256"},{"name":"fullyReleased","type":"bool"}],"name":"rows","type":"tuple[]"}],"stateMutability":"view","type":"function"},
+  {"inputs":[{"name":"player","type":"address"},{"name":"index","type":"uint256"}],"name":"getBanner","outputs":[{"name":"bannerId","type":"uint256"},{"name":"miningRights","type":"uint256"},{"name":"releaseDays","type":"uint256"},{"name":"claimed","type":"uint256"},{"name":"fullyReleased","type":"bool"},{"name":"obtainedDay","type":"uint256"},{"name":"fullDaysAtCreation","type":"uint256"},{"name":"explicitDays","type":"uint256"}],"stateMutability":"view","type":"function"},
+  {"inputs":[{"name":"player","type":"address"},{"name":"day","type":"uint256"}],"name":"gamesPlayedOnDayOf","outputs":[{"name":"","type":"uint256"}],"stateMutability":"view","type":"function"},
+  {"inputs":[{"name":"player","type":"address"},{"name":"day","type":"uint256"}],"name":"earnedOn","outputs":[{"name":"","type":"uint256"}],"stateMutability":"view","type":"function"},
   {"inputs":[],"name":"claimStipend","outputs":[{"name":"","type":"uint256"}],"stateMutability":"nonpayable","type":"function"}
 ]`
 
@@ -268,8 +270,7 @@ func (s *Squad) PulseBatch(ctx context.Context, cfg *Config, who []common.Addres
 	stipendCallData, _ := s.views.Pack("claimStipend")
 
 	out := make([]*Pulse, len(who))
-	const chunk = 15
-	winThreshold := new(big.Int).Mul(big.NewInt(120), big.NewInt(1e18))
+	const chunk = 20
 	for start := 0; start < len(who); start += chunk {
 		end := min(start+chunk, len(who))
 		n := end - start
@@ -277,9 +278,8 @@ func (s *Squad) PulseBatch(ctx context.Context, cfg *Config, who []common.Addres
 		pulseRaw := make([]hexutil.Bytes, n)
 		bannerRaw := make([]hexutil.Bytes, n)
 		stipendRaw := make([]hexutil.Bytes, n)
-		progressRaw := make([]hexutil.Bytes, n)
 
-		reqs := make([]rpc.BatchElem, 0, n*4)
+		reqs := make([]rpc.BatchElem, 0, n*3)
 		for i := 0; i < n; i++ {
 			addr := who[start+i]
 			pData, err := s.abi.Pack("pulse", addr)
@@ -287,10 +287,6 @@ func (s *Squad) PulseBatch(ctx context.Context, cfg *Config, who []common.Addres
 				return nil, err
 			}
 			bData, err := s.views.Pack("previewMiningRights", addr)
-			if err != nil {
-				return nil, err
-			}
-			progData, err := s.views.Pack("previewBannerProgress", addr, big.NewInt(0), big.NewInt(100))
 			if err != nil {
 				return nil, err
 			}
@@ -310,11 +306,6 @@ func (s *Squad) PulseBatch(ctx context.Context, cfg *Config, who []common.Addres
 					Args:   []any{map[string]any{"from": addr, "to": cfg.StipendLedger, "data": hexutil.Bytes(stipendCallData)}, tag},
 					Result: &stipendRaw[i],
 				},
-				rpc.BatchElem{
-					Method: "eth_call",
-					Args:   []any{map[string]any{"to": cfg.Views, "data": hexutil.Bytes(progData)}, tag},
-					Result: &progressRaw[i],
-				},
 			)
 		}
 
@@ -327,67 +318,26 @@ func (s *Squad) PulseBatch(ctx context.Context, cfg *Config, who []common.Addres
 
 		for i := 0; i < n; i++ {
 			idx := start + i
-			if reqs[i*4].Error != nil {
-				return nil, fmt.Errorf("读取 %s 状态失败: %w", short(who[idx]), reqs[i*4].Error)
+			if reqs[i*3].Error != nil {
+				return nil, fmt.Errorf("读取 %s 状态失败: %w", short(who[idx]), reqs[i*3].Error)
 			}
 			p, err := s.decodePulse(who[idx], pulseRaw[i])
 			if err != nil {
 				return nil, err
 			}
-			// Banner preview (optional best-effort)
 			p.BannerClaimable = big.NewInt(0)
-			if reqs[i*4+1].Error == nil && len(bannerRaw[i]) >= 32 {
+			if reqs[i*3+1].Error == nil && len(bannerRaw[i]) >= 32 {
 				if vals, err := s.views.Unpack("previewMiningRights", bannerRaw[i]); err == nil && len(vals) >= 1 {
 					if amt, ok := vals[0].(*big.Int); ok && amt != nil {
 						p.BannerClaimable = amt
 					}
 				}
 			}
-			// Stipend preview (simulated claimStipend, reverts when 0)
 			p.StipendClaimable = big.NewInt(0)
-			if reqs[i*4+2].Error == nil && len(stipendRaw[i]) >= 32 {
+			if reqs[i*3+2].Error == nil && len(stipendRaw[i]) >= 32 {
 				if vals, err := s.views.Unpack("claimStipend", stipendRaw[i]); err == nil && len(vals) >= 1 {
 					if amt, ok := vals[0].(*big.Int); ok && amt != nil {
 						p.StipendClaimable = amt
-					}
-				}
-			}
-			// Banner progress -> split into WinFlags (180 FT) and LoseFlags (90 FT), plus today's new flags
-			if reqs[i*4+3].Error == nil && len(progressRaw[i]) >= 64 {
-				var prog struct {
-					Total *big.Int
-					Rows  []struct {
-						BannerId      *big.Int
-						MiningRights  *big.Int
-						ReleaseDays   *big.Int
-						ActiveDays    *big.Int
-						Claimed       *big.Int
-						FullyReleased bool
-					}
-				}
-				if err := s.views.UnpackIntoInterface(&prog, "previewBannerProgress", progressRaw[i]); err == nil {
-					totalRows := len(prog.Rows)
-					todayStart := totalRows
-					if p.TodayNewBanners > 0 {
-						if int(p.TodayNewBanners) >= totalRows {
-							todayStart = 0
-						} else {
-							todayStart = totalRows - int(p.TodayNewBanners)
-						}
-					}
-					for bi, br := range prog.Rows {
-						isWin := br.MiningRights != nil && br.MiningRights.Cmp(winThreshold) >= 0
-						if isWin {
-							p.WinFlags++
-							if bi >= todayStart {
-								p.WinFlagsToday++
-							}
-						} else {
-							p.LoseFlags++
-							if bi >= todayStart {
-								p.LoseFlagsToday++
-							}
-						}
 					}
 				}
 			}
@@ -396,7 +346,6 @@ func (s *Squad) PulseBatch(ctx context.Context, cfg *Config, who []common.Addres
 			timed := new(big.Int).Add(p.LineageClaimable, p.StipendClaimable)
 			p.TimedClaimableStr = fmtUnits(timed)
 
-			// Recompute Total & Ready with all 6 rewards included
 			rewardsSum := new(big.Int).Add(p.ArenaClaimable, p.BannerClaimable)
 			rewardsSum.Add(rewardsSum, p.SectClaimable)
 			rewardsSum.Add(rewardsSum, p.LineageClaimable)

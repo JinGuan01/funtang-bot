@@ -49,6 +49,7 @@ export default function App() {
   const [selectedInit, setSelectedInit] = useState(false);
   const [setupSelected, setSetupSelected] = useState<Set<string>>(new Set());
   const [setupInit, setSetupInit] = useState(false);
+  const [expandedDay, setExpandedDay] = useState<string | null>(null);
 
   const theme = view?.settings?.theme || 'light';
 
@@ -665,11 +666,13 @@ export default function App() {
           <div className="kpi-value mono neg">{view.ledger?.totalStakeCostFT || '0.00'}</div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">累计各项总收益 · FT</div>
-          <div className="kpi-value mono pos">{view.ledger?.totalIncomeFT || '0.00'}</div>
+          <div className="kpi-label">累计净收益（收益−消耗）</div>
+          <div className={`kpi-value mono ${(view.ledger?.totalNetFT || '').startsWith('-') ? 'neg' : 'pos'}`}>
+            {view.ledger?.totalNetFT || '0.00'}
+          </div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">累计净消耗（投入−收益）</div>
+          <div className="kpi-label">累计净投入（消耗−收益）</div>
           <div className={`kpi-value mono ${(view.ledger?.cumNetCostFT || '').startsWith('-') ? 'pos' : 'neg'}`}>
             {view.ledger?.cumNetCostFT || '0.00'}
           </div>
@@ -679,9 +682,9 @@ export default function App() {
       <div className="card">
         <div className="card-header">
           <div>
-            <div className="card-title"><BookOpen size={16} /> 每日收益与投入明细账簿（按 08:00 换日）</div>
+            <div className="card-title"><BookOpen size={16} /> 每日收益与投入明细账簿（点击任意日期展开本合约下逐号明细）</div>
             <div className="card-sub">
-              质押投入消耗 = 当日中旗数 × 90 FT；当日盈亏 =（助阵&amp;主帅赚币 + 师承奖 + 徒弟奖 + 帅旗日赏 + 封赏 + 宗门大奖）− 质押投入消耗；新增/转入钱包余额不计入盈亏
+              自动从链上回溯近 14 天及所有历史中旗日数据；质押投入消耗 = 中旗数 × 90 FT；当日盈亏 = 各项收益 − 质押投入消耗
             </div>
           </div>
           <button className="btn btn-sm" disabled={view.locked} onClick={() => act('/api/ledger/reset')}>
@@ -692,7 +695,7 @@ export default function App() {
           <table className="roster">
             <thead>
               <tr>
-                <th>日期</th>
+                <th>日期（点击展开）</th>
                 <th>第几天</th>
                 <th>当日盈亏 (FT)</th>
                 <th>游戏剩余币量</th>
@@ -715,45 +718,123 @@ export default function App() {
                 view.ledger.days.map((d) => {
                   const isNeg = d.netProfitFT < -0.0001;
                   const isPos = d.netProfitFT > 0.0001;
+                  const isOpen = expandedDay === d.day;
                   return (
-                    <tr key={d.day}>
-                      <td className="mono">{d.day}</td>
-                      <td className="mono card-sub">{d.dayIndex}</td>
-                      <td
-                        className="mono"
-                        style={{
-                          fontWeight: 700,
-                          color: isNeg ? 'var(--danger)' : isPos ? 'var(--ok)' : 'var(--text-muted)',
-                          background: isNeg ? 'var(--danger-soft)' : isPos ? 'var(--ok-soft)' : 'transparent',
-                        }}
+                    <React.Fragment key={d.day}>
+                      <tr
+                        onClick={() => setExpandedDay(isOpen ? null : d.day)}
+                        style={{ cursor: 'pointer', background: isOpen ? 'var(--surface-2)' : undefined }}
                       >
-                        {d.netDeltaFT}
-                      </td>
-                      <td className="mono">{d.remainingFT.toFixed(2)}</td>
-                      <td className="mono">
-                        {d.totalRounds}
-                        {d.extraRounds > 0 && <span className="badge badge-warn" style={{ marginLeft: 4 }}>+{d.extraRounds}</span>}
-                      </td>
-                      <td className="mono">
-                        <strong>{d.winFlagsToday + d.loseFlagsToday}</strong>{' '}
-                        <span className="card-sub">({d.winFlagsToday}/{d.loseFlagsToday})</span>
-                      </td>
-                      <td className="mono">{d.totalWinFlags + d.totalLoseFlags}</td>
-                      <td className="mono" style={{ color: d.stakeCostFT > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
-                        {d.stakeCostFT.toFixed(2)}
-                      </td>
-                      <td className="mono">{d.matchEarnFT.toFixed(2)}</td>
-                      <td className="mono">{d.selfLineageFT.toFixed(2)}</td>
-                      <td className="mono">{d.discipleAwardFT.toFixed(2)}</td>
-                      <td className="mono">
-                        {d.bannerReleaseFT.toFixed(2)}
-                        <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{d.bannerSource || '链上'}</div>
-                      </td>
-                      <td className="mono">{(d.stipendFT + d.sectPrizeFT).toFixed(2)}</td>
-                      <td className="mono" style={{ fontWeight: 600 }}>
-                        {d.cumNetCostFT.toFixed(2)}
-                      </td>
-                    </tr>
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {isOpen ? '▾ ' : '▸ '}
+                          {d.day}
+                        </td>
+                        <td className="mono card-sub">{d.dayIndex}</td>
+                        <td
+                          className="mono"
+                          style={{
+                            fontWeight: 700,
+                            color: isNeg ? 'var(--danger)' : isPos ? 'var(--ok)' : 'var(--text-muted)',
+                            background: isNeg ? 'var(--danger-soft)' : isPos ? 'var(--ok-soft)' : 'transparent',
+                          }}
+                        >
+                          {d.netDeltaFT}
+                        </td>
+                        <td className="mono">{d.remainingFT > 0 ? d.remainingFT.toFixed(2) : '—'}</td>
+                        <td className="mono">
+                          {d.totalRounds}
+                          {d.extraRounds > 0 && <span className="badge badge-warn" style={{ marginLeft: 4 }}>+{d.extraRounds}</span>}
+                        </td>
+                        <td className="mono">
+                          <strong>{d.winFlagsToday + d.loseFlagsToday}</strong>{' '}
+                          <span className="card-sub">({d.winFlagsToday}/{d.loseFlagsToday})</span>
+                        </td>
+                        <td className="mono">{d.totalWinFlags + d.totalLoseFlags}</td>
+                        <td className="mono" style={{ color: d.stakeCostFT > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+                          {d.stakeCostFT.toFixed(2)}
+                        </td>
+                        <td className="mono">{d.matchEarnFT.toFixed(2)}</td>
+                        <td className="mono">{d.selfLineageFT.toFixed(2)}</td>
+                        <td className="mono">{d.discipleAwardFT.toFixed(2)}</td>
+                        <td className="mono">
+                          {d.bannerReleaseFT.toFixed(2)}
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{d.bannerSource || '链上'}</div>
+                        </td>
+                        <td className="mono">{(d.stipendFT + d.sectPrizeFT).toFixed(2)}</td>
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {d.cumNetCostFT.toFixed(2)}
+                        </td>
+                      </tr>
+                      {isOpen && (
+                        <tr>
+                          <td colSpan={14} style={{ padding: '10px 14px', background: 'var(--surface-2)' }}>
+                            <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 8 }}>
+                              {d.day} 本合约下逐号明细（共 {d.accounts?.length || 0} 号）
+                            </div>
+                            {!d.accounts || d.accounts.length === 0 ? (
+                              <div className="card-sub">该日期暂无逐号明细，点击「刷新」从链上同步</div>
+                            ) : (
+                              <table className="roster" style={{ background: 'var(--surface)', borderRadius: 8 }}>
+                                <thead>
+                                  <tr>
+                                    <th>账号</th>
+                                    <th>阵营 / 宗门</th>
+                                    <th>当日场次</th>
+                                    <th>当日中旗(胜/负)</th>
+                                    <th>质押投入消耗</th>
+                                    <th>助阵&amp;主帅赚币</th>
+                                    <th>师承奖</th>
+                                    <th>帅旗日赏</th>
+                                    <th>封赏/宗门奖</th>
+                                    <th>当日盈亏 (FT)</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {d.accounts.map((a) => {
+                                    const aneg = a.netProfitFT < -0.0001;
+                                    const apos = a.netProfitFT > 0.0001;
+                                    return (
+                                      <tr key={a.address}>
+                                        <td>
+                                          <strong>{a.label}</strong>{' '}
+                                          <span className="mono card-sub">{shortAddr(a.address)}</span>
+                                        </td>
+                                        <td>
+                                          <span className={`badge ${a.faction === '文' ? 'badge-wen' : a.faction === '武' ? 'badge-wu' : 'badge-muted'}`}>
+                                            {a.faction} {a.sect > 0 ? `#${a.sect}` : ''}
+                                          </span>
+                                        </td>
+                                        <td className="mono">{a.rounds}</td>
+                                        <td className="mono">
+                                          <strong>{a.winFlags + a.loseFlags}</strong>{' '}
+                                          <span className="card-sub">({a.winFlags}/{a.loseFlags})</span>
+                                        </td>
+                                        <td className="mono" style={{ color: a.stakeCostFT > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+                                          {a.stakeCostFT.toFixed(2)}
+                                        </td>
+                                        <td className="mono">{a.matchEarnFT.toFixed(2)}</td>
+                                        <td className="mono">{a.lineageFT.toFixed(2)}</td>
+                                        <td className="mono">{a.bannerReleaseFT.toFixed(2)}</td>
+                                        <td className="mono">{(a.stipendFT + a.sectPrizeFT).toFixed(2)}</td>
+                                        <td
+                                          className="mono"
+                                          style={{
+                                            fontWeight: 700,
+                                            color: aneg ? 'var(--danger)' : apos ? 'var(--ok)' : 'var(--text-muted)',
+                                          }}
+                                        >
+                                          {apos ? `+${a.netProfitFT.toFixed(2)}` : a.netProfitFT.toFixed(2)}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })
               )}

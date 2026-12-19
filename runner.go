@@ -229,6 +229,8 @@ func (r *Runner) Refresh(ctx context.Context) error {
 			Total:   fmtUnits(sumTotal),
 		}
 
+		hist := sq.FetchOnChainHistory(ctx, cfg, rows, tag)
+
 		if r.ledger != nil {
 			rosterOnly := make([]*Pulse, 0, len(rows))
 			for _, row := range rows {
@@ -236,7 +238,11 @@ func (r *Runner) Refresh(ctx context.Context) error {
 					rosterOnly = append(rosterOnly, row)
 				}
 			}
-			r.ledger.ObserveSnapshot(rosterOnly, master.Address)
+			if len(hist) > 0 {
+				r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address)
+			} else {
+				r.ledger.ObserveSnapshot(rosterOnly, master.Address)
+			}
 			ls := r.ledger.Summary()
 			netByAddr := make(map[string]string, len(ls.Accounts))
 			for _, a := range ls.Accounts {
