@@ -1,0 +1,24 @@
+# Local encrypted keystore, settings, ledger & pending tx (NEVER commit)
+.data/
+keys.json
+*.keys.json
+*.settings.json
+*.ledger.json
+*.pending.json
+*.lock
+
+# Compiled binaries & release zips (distribute via GitHub Releases)
+funtang-bot
+funtang-bot.exe
+release/
+
+# Dependencies & OS files
+frontend/node_modules/
+.DS_Store
+Thumbs.db
+
+# Local reference materials
+funbot-main/
+funbot-main (2).zip
+图片1.jpg
+图片2.png
