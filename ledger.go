@@ -357,11 +357,11 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 		accts := hist[d]
 		dayStr := contractDayToDate(genesisUtcDay, d)
 		var (
-			baseR, extraR, totR, discR int
-			wToday, lToday             int
-			stakeCost, matchEarn       float64
-			selfLin, discAward         float64
-			bannerRel, stipend, sect   float64
+			baseR, extraR, totR      int
+			wToday, lToday           int
+			stakeCost, matchEarn     float64
+			chainLinSum              float64
+			bannerRel, stipend, sect float64
 		)
 
 		for _, a := range accts {
@@ -376,18 +376,20 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 			lToday += a.LoseFlags
 			stakeCost += a.StakeCostFT
 			matchEarn += a.MatchEarnFT
-			selfLin += a.LineageFT
+			chainLinSum += a.LineageFT
 			bannerRel += a.BannerReleaseFT
 			stipend += a.StipendFT
 			sect += a.SectPrizeFT
 
-			p := byAddr[strings.ToLower(a.Address)]
-			if isDiscipleOf(p, masterAddr) {
-				discR += a.Rounds
-			}
 			acctCumNet[strings.ToLower(a.Address)] += a.NetProfitFT
 		}
-		discAward = float64(discR) * 0.12
+		// Self lineage is fixed at 0.36 FT per game; on-chain earnedOn includes both self + all disciples (0.12/game).
+		// Avoid double counting by splitting chainLinSum into selfLineage + discipleAward.
+		selfLin := float64(totR) * 0.36
+		discAward := 0.0
+		if chainLinSum > selfLin {
+			discAward = chainLinSum - selfLin
+		}
 		runWin += wToday
 		runLose += lToday
 

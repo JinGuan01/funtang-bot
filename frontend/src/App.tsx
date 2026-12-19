@@ -655,13 +655,27 @@ export default function App() {
   };
 
   const renderLedgerPanel = () => {
-    const initFT = view.settings.initialFT || 0;
-    const price = view.settings.tokenPrice || 0;
+    // Use live input values so changing 初始币量 or 币价 updates every row immediately
+    const initFT = Math.max(0, parseFloat(initialFTInput) || view.settings.initialFT || 0);
+    const price = Math.max(0, parseFloat(tokenPriceInput) || view.settings.tokenPrice || 0);
     const cumNetNum = parseFloat(view.ledger?.totalNetFT || '0') || 0;
-    const latestDayRemFT = view.ledger?.days?.[0]?.remainingFT || 0;
-    const theoryRemFT = Math.max(0, initFT + cumNetNum);
-    const displayRemFT = latestDayRemFT > 0 ? latestDayRemFT : theoryRemFT;
+    const latestOnChainRemFT = view.ledger?.days?.[0]?.remainingFT || 0;
+
+    // Compute rolling daily remaining FT from Day 1 -> Today:
+    // Day 1 remaining = initFT + Day 1 netProfit
+    // Day k remaining = Day (k-1) remaining + Day k netProfit
+    const ascDays = [...(view.ledger?.days || [])].sort((a, b) => a.day.localeCompare(b.day));
+    const rollingRemByDay = new Map<string, number>();
+    let runningRem = initFT;
+    for (const d of ascDays) {
+      runningRem = runningRem + d.netProfitFT;
+      rollingRemByDay.set(d.day, runningRem);
+    }
+
+    const theoryRemFT = initFT > 0 ? runningRem : 0;
+    const displayRemFT = initFT > 0 ? theoryRemFT : latestOnChainRemFT;
     const totalValueUSD = displayRemFT * price;
+    const onChainValueUSD = latestOnChainRemFT * price;
     const initialValueUSD = initFT * price;
     const netValueUSD = cumNetNum * price;
 
@@ -716,12 +730,15 @@ export default function App() {
 
           <div className="flex-row" style={{ marginLeft: 'auto', gap: 18 }}>
             <div>
-              <div className="card-sub">链上剩余 / 账面剩余 FT</div>
+              <div className="card-sub">账面剩余 FT（初始+盈亏）</div>
               <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
-                {latestDayRemFT.toFixed(2)}{' '}
-                <span className="card-sub" style={{ fontWeight: 400 }}>
-                  / {initFT > 0 ? theoryRemFT.toFixed(2) : '—'}
-                </span>
+                {initFT > 0 ? theoryRemFT.toFixed(2) : '请填初始币量'}
+              </div>
+            </div>
+            <div>
+              <div className="card-sub">链上钱包剩余 FT</div>
+              <div className="mono" style={{ fontWeight: 600, fontSize: 14 }}>
+                {latestOnChainRemFT.toFixed(2)}
               </div>
             </div>
             <div>
@@ -729,6 +746,11 @@ export default function App() {
               <div className="mono" style={{ fontWeight: 700, fontSize: 16, color: 'var(--gold)' }}>
                 {price > 0 ? `$${totalValueUSD.toFixed(2)}` : '未设币价'}
               </div>
+              {price > 0 && latestOnChainRemFT > 0 && initFT > 0 && (
+                <div className="card-sub mono" style={{ fontSize: 11 }}>
+                  链上现值 ${onChainValueUSD.toFixed(2)}
+                </div>
+              )}
             </div>
             {initFT > 0 && price > 0 && (
               <div>
@@ -852,7 +874,8 @@ export default function App() {
                 <th>日期（点击展开）</th>
                 <th>第几天</th>
                 <th>当日盈亏 (FT)</th>
-                <th>游戏剩余币量</th>
+                <th>每日剩余币量 (FT)</th>
+                <th>总价值 (U)</th>
                 <th>场次</th>
                 <th>当日中旗(胜/负)</th>
                 <th>累计帅旗</th>
@@ -867,12 +890,13 @@ export default function App() {
             </thead>
             <tbody>
               {(view.ledger?.days || []).length === 0 ? (
-                <tr><td colSpan={14} style={{ textAlign: 'center', padding: 18 }}>暂无历史日账簿</td></tr>
+                <tr><td colSpan={15} style={{ textAlign: 'center', padding: 18 }}>暂无历史日账簿</td></tr>
               ) : (
                 view.ledger.days.map((d) => {
                   const isNeg = d.netProfitFT < -0.0001;
                   const isPos = d.netProfitFT > 0.0001;
                   const isOpen = expandedDay === d.day;
+                  const dayRem = initFT > 0 ? (rollingRemByDay.get(d.day) ?? 0) : d.remainingFT;
                   return (
                     <React.Fragment key={d.day}>
                       <tr
@@ -894,7 +918,15 @@ export default function App() {
                         >
                           {d.netDeltaFT}
                         </td>
-                        <td className="mono">{d.remainingFT > 0 ? d.remainingFT.toFixed(2) : '—'}</td>
+                        <td className="mono" style={{ fontWeight: 600 }}>
+                          {dayRem > 0 || initFT > 0 ? dayRem.toFixed(2) : '—'}
+                          {initFT > 0 && d.remainingFT > 0 && (
+                            <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>链上 {d.remainingFT.toFixed(2)}</div>
+                          )}
+                        </td>
+                        <td className="mono" style={{ color: 'var(--gold)', fontWeight: 600 }}>
+                          {price > 0 && (dayRem > 0 || initFT > 0) ? `$${(dayRem * price).toFixed(2)}` : '—'}
+                        </td>
                         <td className="mono">
                           {d.totalRounds}
                           {d.extraRounds > 0 && <span className="badge badge-warn" style={{ marginLeft: 4 }}>+{d.extraRounds}</span>}
@@ -921,7 +953,7 @@ export default function App() {
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={14} style={{ padding: '10px 14px', background: 'var(--surface-2)' }}>
+                          <td colSpan={15} style={{ padding: '10px 14px', background: 'var(--surface-2)' }}>
                             <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 8 }}>
                               {d.day} 本合约下逐号明细（共 {d.accounts?.length || 0} 号）
                             </div>
