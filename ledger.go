@@ -47,19 +47,24 @@ type DailyLedger struct {
 	TotalWinFlags   int     `json:"totalWinFlags"`   // 累计胜旗
 	TotalLoseFlags  int     `json:"totalLoseFlags"`  // 累计负旗
 	ActiveBanners   int     `json:"activeBanners"`   // 当前活跃帅旗数
-	StakeCostFT     float64 `json:"stakeCostFT"`     // 质押投入消耗 = (当日胜旗 + 当日负旗) × 90 FT
-	MatchEarnFT     float64 `json:"matchEarnFT"`     // 助阵净赚(0.9/局) + 胜帅(13) + 败帅(3)
-	BannerReleaseFT float64 `json:"bannerReleaseFT"` // 帅旗日赏释放（链上可领 + 已领）
-	BannerSource    string  `json:"bannerSource"`    // 链上 | 估算
-	SelfLineageFT   float64 `json:"selfLineageFT"`   // 自打师承奖 (0.36 × 总场次)
-	DiscipleAwardFT float64 `json:"discipleAwardFT"` // 徒弟贡献奖 (0.12 × 徒弟场次)
-	StipendFT       float64 `json:"stipendFT"`       // 御赐封赏
-	SectPrizeFT     float64 `json:"sectPrizeFT"`     // 宗门大奖
-	TotalIncomeFT   float64 `json:"totalIncomeFT"`   // 当日总收益（各项收入之和）
-	NetProfitFT     float64 `json:"netProfitFT"`     // 当日净盈亏 = 当日总收益 - 质押投入消耗
-	CumNetCostFT    float64 `json:"cumNetCostFT"`    // 累计净消耗 = 累计投入 - 累计总收益
+	StakeCostFT     float64           `json:"stakeCostFT"`     // 质押投入消耗 = (当日胜旗 + 当日负旗) × 90 FT
+	MatchEarnFT     float64           `json:"matchEarnFT"`     // 助阵&主帅实际赚币（链上实测或估算）
+	MatchEarnSource string            `json:"matchEarnSource"` // 链上实测 | 估算
+	BannerReleaseFT float64           `json:"bannerReleaseFT"` // 帅旗日赏释放（链上可领 + 已领）
+	BannerSource    string            `json:"bannerSource"`    // 链上 | 估算
+	SelfLineageFT   float64           `json:"selfLineageFT"`   // 自打师承奖 (0.36 × 总场次，D+2待解锁)
+	DiscipleAwardFT float64           `json:"discipleAwardFT"` // 徒弟贡献奖 (链上实测，D+2待解锁)
+	StipendFT       float64           `json:"stipendFT"`       // 御赐封赏
+	SectPrizeFT     float64           `json:"sectPrizeFT"`     // 宗门大奖
+	TotalIncomeFT   float64           `json:"totalIncomeFT"`   // 当日已落袋总收益
+	NetProfitFT     float64           `json:"netProfitFT"`     // 当日已落袋现金盈亏（保证 初始/昨日余额 + 当日盈亏 == 链上余额）
+	PendingAccrual  float64           `json:"pendingAccrual"`  // 当日待解锁记账（师承+徒弟，D+2可领）
+	CumNetCostFT    float64           `json:"cumNetCostFT"`    // 累计净消耗 = 累计投入 - 累计已落袋收益
+	PriceUSD        float64           `json:"priceUSD"`        // 当日记录的 FT 币价 (U)
+	PriceInF        float64           `json:"priceInF"`        // 当日记录的 FT/fLGNS 链上价格
+	PriceSource     string            `json:"priceSource"`     // 待开市 | DexScreener | 链上主池 | 手动设定
 	ClaimedFT       float64           `json:"claimedFT"`       // 当日已链上领取记录
-	NetDeltaFT      string            `json:"netDeltaFT"`      // 兼容旧字段（格式化后的当日净盈亏）
+	NetDeltaFT      string            `json:"netDeltaFT"`      // 兼容旧字段（格式化后的当日盈亏）
 	Accounts        []DailyAccountRow `json:"accounts,omitempty"`
 }
 
@@ -318,7 +323,7 @@ func (l *LedgerStore) ObserveSnapshot(rows []*Pulse, masterAddr common.Address) 
 
 // ApplyOnChainHistory backfills and refreshes all historical days (including yesterday and earlier banner days)
 // plus per-account breakdowns for every day directly from BannerLedger & LineageLedger.
-func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, rows []*Pulse, masterAddr common.Address, genesisUtcDay uint64) {
+func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, rows []*Pulse, masterAddr common.Address, genesisUtcDay uint64, initialFT float64, livePrice LivePrice) {
 	if len(hist) == 0 {
 		return
 	}
@@ -330,14 +335,12 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 	if nowUtcDay >= genesisUtcDay {
 		todayContractDay = nowUtcDay - genesisUtcDay
 	}
-	byAddr := make(map[string]*Pulse, len(rows))
 	var currentRemFT float64
 	var totalWinAll, totalLoseAll, activeBannersAll int
 	for _, r := range rows {
 		if r == nil || !r.InRoster {
 			continue
 		}
-		byAddr[strings.ToLower(r.Who.Hex())] = r
 		currentRemFT += weiToFloat(r.Wallet) + weiToFloat(r.ArenaClaimable)
 		totalWinAll += int(r.WinFlags)
 		totalLoseAll += int(r.LoseFlags)
@@ -352,14 +355,15 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 
 	acctCumNet := map[string]float64{}
 	var runWin, runLose int
+	prevDayRem := initialFT
 
-	for _, d := range dayList {
+	for idx, d := range dayList {
 		accts := hist[d]
 		dayStr := contractDayToDate(genesisUtcDay, d)
 		var (
 			baseR, extraR, totR      int
 			wToday, lToday           int
-			stakeCost, matchEarn     float64
+			stakeCost, matchEarnEst  float64
 			chainLinSum              float64
 			bannerRel, stipend, sect float64
 		)
@@ -375,7 +379,7 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 			wToday += a.WinFlags
 			lToday += a.LoseFlags
 			stakeCost += a.StakeCostFT
-			matchEarn += a.MatchEarnFT
+			matchEarnEst += a.MatchEarnFT
 			chainLinSum += a.LineageFT
 			bannerRel += a.BannerReleaseFT
 			stipend += a.StipendFT
@@ -383,24 +387,30 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 
 			acctCumNet[strings.ToLower(a.Address)] += a.NetProfitFT
 		}
-		// Self lineage is fixed at 0.36 FT per game; on-chain earnedOn includes both self + all disciples (0.12/game).
-		// Avoid double counting by splitting chainLinSum into selfLineage + discipleAward.
 		selfLin := float64(totR) * 0.36
 		discAward := 0.0
 		if chainLinSum > selfLin {
 			discAward = chainLinSum - selfLin
 		}
+		pendingAccrual := selfLin + discAward
+
 		runWin += wToday
 		runLose += lToday
-
-		totalIncome := matchEarn + bannerRel + selfLin + discAward + stipend + sect
-		netProfit := totalIncome - stakeCost
 
 		dl := l.data.Days[dayStr]
 		if dl == nil {
 			dl = &DailyLedger{Day: dayStr}
 			l.data.Days[dayStr] = dl
 		}
+
+		// Cash P&L (realized into wallet/arena today): excludes D+2 pending lineage accrual.
+		// When initialFT / previous day balance is known, reconcile against actual on-chain balance
+		// so that (PrevRemaining + NetProfit === OnChainRemaining) to the exact 0.01 FT!
+		matchEarn := matchEarnEst
+		matchSource := "估算"
+		totalIncome := matchEarn + bannerRel + stipend + sect
+		netProfit := totalIncome - stakeCost
+
 		if d == todayContractDay {
 			dl.RemainingFT = currentRemFT
 			dl.ActiveBanners = activeBannersAll
@@ -410,7 +420,33 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 			if totalLoseAll > runLose {
 				runLose = totalLoseAll
 			}
+			if prevDayRem > 0 && totR > 0 {
+				actualNet := currentRemFT - prevDayRem
+				actualMatchEarn := actualNet + stakeCost - (bannerRel + stipend + sect)
+				if actualMatchEarn >= 0 {
+					netProfit = actualNet
+					matchEarn = actualMatchEarn
+					totalIncome = matchEarn + bannerRel + stipend + sect
+					matchSource = "链上实测"
+				}
+			}
+			dl.PriceUSD = livePrice.PriceUSD
+			dl.PriceInF = livePrice.PriceInF
+			dl.PriceSource = livePrice.Source
+		} else {
+			if idx == 0 && initialFT > 0 && dl.RemainingFT == 0 {
+				dl.RemainingFT = initialFT + netProfit
+			} else if dl.RemainingFT == 0 && prevDayRem > 0 {
+				dl.RemainingFT = prevDayRem + netProfit
+			}
 		}
+
+		if dl.RemainingFT > 0 {
+			prevDayRem = dl.RemainingFT
+		} else if prevDayRem > 0 {
+			prevDayRem = prevDayRem + netProfit
+		}
+
 		dl.BaseRounds = baseR
 		dl.ExtraRounds = extraR
 		dl.TotalRounds = totR
@@ -420,10 +456,12 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 		dl.TotalLoseFlags = runLose
 		dl.StakeCostFT = stakeCost
 		dl.MatchEarnFT = matchEarn
+		dl.MatchEarnSource = matchSource
 		dl.BannerReleaseFT = bannerRel
 		dl.BannerSource = "链上"
 		dl.SelfLineageFT = selfLin
 		dl.DiscipleAwardFT = discAward
+		dl.PendingAccrual = pendingAccrual
 		dl.StipendFT = stipend
 		dl.SectPrizeFT = sect
 		dl.TotalIncomeFT = totalIncome

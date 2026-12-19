@@ -240,6 +240,15 @@ func (r *Runner) Refresh(ctx context.Context) error {
 		}
 		hist := sq.FetchOnChainHistory(ctx, cfg, rows, tag, r.genesisDay, 0, todayContractDay)
 
+		var initFT, manualPrice float64
+		if r.settings != nil {
+			st := r.settings.Get()
+			initFT = st.InitialFT
+			manualPrice = st.TokenPrice
+		}
+		livePrice := fetchLiveFTPrice(ctx, r.chain, manualPrice)
+		r.st.Set(func(v *View) { v.LivePrice = livePrice })
+
 		if r.ledger != nil {
 			rosterOnly := make([]*Pulse, 0, len(rows))
 			for _, row := range rows {
@@ -248,7 +257,7 @@ func (r *Runner) Refresh(ctx context.Context) error {
 				}
 			}
 			if len(hist) > 0 {
-				r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address, r.genesisDay)
+				r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address, r.genesisDay, initFT, livePrice)
 			} else {
 				r.ledger.ObserveSnapshot(rosterOnly, master.Address)
 			}
@@ -614,6 +623,13 @@ func (r *Runner) SyncLedger(ctx context.Context, mode, fromDate, toDate string) 
 	}
 	r.st.Logf("", "正在拉取链上账簿（%s ~ %s）…", contractDayToDate(r.genesisDay, fromDay), contractDayToDate(r.genesisDay, toDay))
 	hist := sq.FetchOnChainHistory(ctx, cfg, snap.Rows, "latest", r.genesisDay, fromDay, toDay)
+	var initFT, manualPrice float64
+	if r.settings != nil {
+		st := r.settings.Get()
+		initFT = st.InitialFT
+		manualPrice = st.TokenPrice
+	}
+	livePrice := fetchLiveFTPrice(ctx, r.chain, manualPrice)
 	if r.ledger != nil && len(hist) > 0 {
 		var rosterOnly []*Pulse
 		for _, row := range snap.Rows {
@@ -621,9 +637,10 @@ func (r *Runner) SyncLedger(ctx context.Context, mode, fromDate, toDate string) 
 				rosterOnly = append(rosterOnly, row)
 			}
 		}
-		r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address, r.genesisDay)
+		r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address, r.genesisDay, initFT, livePrice)
 		r.st.Set(func(v *View) {
 			v.Rows = snap.Rows
+			v.LivePrice = livePrice
 			v.Ledger = r.ledger.Summary()
 		})
 	}

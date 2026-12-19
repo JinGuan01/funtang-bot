@@ -142,6 +142,13 @@ export interface DailyAccountRow {
   netProfitFT: number;
 }
 
+export interface LivePrice {
+  seeded: boolean;
+  priceInF: number;
+  priceUSD: number;
+  source: string;
+}
+
 export interface DailyLedger {
   day: string;
   dayIndex: number;
@@ -156,6 +163,7 @@ export interface DailyLedger {
   activeBanners: number;
   stakeCostFT: number;
   matchEarnFT: number;
+  matchEarnSource: string;
   bannerReleaseFT: number;
   bannerSource: string;
   selfLineageFT: number;
@@ -164,7 +172,11 @@ export interface DailyLedger {
   sectPrizeFT: number;
   totalIncomeFT: number;
   netProfitFT: number;
+  pendingAccrual: number;
   cumNetCostFT: number;
+  priceUSD: number;
+  priceInF: number;
+  priceSource: string;
   claimedFT: number;
   netDeltaFT: string;
   accounts?: DailyAccountRow[];
@@ -233,6 +245,7 @@ export interface ViewState {
   rows: Pulse[];
   batch: BatchProgress;
   ledger: LedgerSummary;
+  livePrice?: LivePrice;
   log: LogLine[];
   gasPrice: string;
   windowResetIn: number;

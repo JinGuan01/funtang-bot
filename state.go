@@ -84,6 +84,7 @@ type View struct {
 	Rows            []*Pulse        `json:"rows"`
 	Batch           Progress        `json:"batch"`
 	Ledger          LedgerSummary   `json:"ledger"`
+	LivePrice       LivePrice       `json:"livePrice"`
 	Log             []Line          `json:"log"`
 	GasPrice        string          `json:"gasPrice"`
 	WindowResetIn   int64           `json:"windowResetIn"`

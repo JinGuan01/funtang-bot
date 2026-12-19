@@ -655,15 +655,15 @@ export default function App() {
   };
 
   const renderLedgerPanel = () => {
-    // Use live input values so changing 初始币量 or 币价 updates every row immediately
     const initFT = Math.max(0, parseFloat(initialFTInput) || view.settings.initialFT || 0);
-    const price = Math.max(0, parseFloat(tokenPriceInput) || view.settings.tokenPrice || 0);
+    const liveUSD = view.livePrice?.priceUSD || 0;
+    const price = liveUSD > 0 ? liveUSD : Math.max(0, parseFloat(tokenPriceInput) || view.settings.tokenPrice || 0);
     const cumNetNum = parseFloat(view.ledger?.totalNetFT || '0') || 0;
     const latestOnChainRemFT = view.ledger?.days?.[0]?.remainingFT || 0;
 
-    // Compute rolling daily remaining FT from Day 1 -> Today:
-    // Day 1 remaining = initFT + Day 1 netProfit
-    // Day k remaining = Day (k-1) remaining + Day k netProfit
+    // Rolling daily remaining FT:
+    // Day 1 remaining = initFT + Day 1 cash netProfit (which reconciles to exact on-chain balance!)
+    // Day k remaining = Day (k-1) remaining + Day k cash netProfit
     const ascDays = [...(view.ledger?.days || [])].sort((a, b) => a.day.localeCompare(b.day));
     const rollingRemByDay = new Map<string, number>();
     let runningRem = initFT;
@@ -672,21 +672,26 @@ export default function App() {
       rollingRemByDay.set(d.day, runningRem);
     }
 
-    const theoryRemFT = initFT > 0 ? runningRem : 0;
-    const displayRemFT = initFT > 0 ? theoryRemFT : latestOnChainRemFT;
-    const totalValueUSD = displayRemFT * price;
-    const onChainValueUSD = latestOnChainRemFT * price;
+    const theoryRemFT = initFT > 0 ? runningRem : latestOnChainRemFT;
+    const totalValueUSD = theoryRemFT * price;
     const initialValueUSD = initFT * price;
     const netValueUSD = cumNetNum * price;
 
     return (
     <>
-      {/* 初始币量与币价估值条 */}
+      {/* 初始币量与实时币价估值条 */}
       <div className="card">
         <div className="card-header" style={{ marginBottom: 10 }}>
-          <div className="card-title"><Coins size={16} /> 本金与估值设置</div>
+          <div className="card-title">
+            <Coins size={16} /> 本金与实时币价估值
+            <span className={`badge ${view.livePrice?.seeded ? 'badge-ok' : 'badge-warn'}`}>
+              {view.livePrice?.seeded
+                ? `已开市 · ${view.livePrice.source}${view.livePrice.priceUSD > 0 ? ` $${view.livePrice.priceUSD.toFixed(4)}` : view.livePrice.priceInF > 0 ? ` ${view.livePrice.priceInF.toFixed(4)} fLGNS` : ''}`
+                : 'FT 主池待开市（开市后自动拉取每日实时币价）'}
+            </span>
+          </div>
           <div className="card-sub">
-            设置初始投入 FT 数量与当前币价（U），自动计算剩余币量与总价值（保存后持久生效）
+            保存初始币量后，自动以链上真实余额精确校准当日落袋盈亏（初始币量 + 当日盈亏 = 链上剩余币量，一分不差）
           </div>
         </div>
         <div className="flex-row" style={{ gap: 14 }}>
@@ -697,60 +702,56 @@ export default function App() {
               type="number"
               min={0}
               step="any"
-              style={{ width: 120 }}
+              style={{ width: 115 }}
               value={initialFTInput}
               onChange={(e) => setInitialFTInput(e.target.value)}
-              placeholder="例如 3000"
+              placeholder="例如 2200"
             />
           </label>
           <label className="flex-row" style={{ gap: 6 }}>
-            <span className="card-sub">FT 币价 (U)</span>
+            <span className="card-sub">兜底币价 (U)</span>
             <input
               className="input mono"
               type="number"
               min={0}
               step="any"
-              style={{ width: 110 }}
+              style={{ width: 105 }}
               value={tokenPriceInput}
               onChange={(e) => setTokenPriceInput(e.target.value)}
-              placeholder="例如 0.15"
+              placeholder="待开市可手填"
             />
           </label>
           <button
             className="btn btn-primary btn-sm"
-            onClick={() =>
-              updateSettings({
+            disabled={busy}
+            onClick={async () => {
+              await updateSettings({
                 initialFT: Math.max(0, parseFloat(initialFTInput) || 0),
                 tokenPrice: Math.max(0, parseFloat(tokenPriceInput) || 0),
-              })
-            }
+              });
+              if (view.contract && !view.locked) {
+                await act('/api/ledger/sync', { mode: 'all' });
+              }
+            }}
           >
-            保存本金与币价
+            保存并校准账簿
           </button>
 
           <div className="flex-row" style={{ marginLeft: 'auto', gap: 18 }}>
             <div>
-              <div className="card-sub">账面剩余 FT（初始+盈亏）</div>
+              <div className="card-sub">剩余币量 FT（账面 / 链上）</div>
               <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
-                {initFT > 0 ? theoryRemFT.toFixed(2) : '请填初始币量'}
-              </div>
-            </div>
-            <div>
-              <div className="card-sub">链上钱包剩余 FT</div>
-              <div className="mono" style={{ fontWeight: 600, fontSize: 14 }}>
-                {latestOnChainRemFT.toFixed(2)}
+                {theoryRemFT.toFixed(2)}{' '}
+                <span className="card-sub" style={{ fontWeight: 400 }}>
+                  / {latestOnChainRemFT.toFixed(2)}
+                </span>
               </div>
             </div>
             <div>
               <div className="card-sub">当前总价值 (U)</div>
               <div className="mono" style={{ fontWeight: 700, fontSize: 16, color: 'var(--gold)' }}>
-                {price > 0 ? `$${totalValueUSD.toFixed(2)}` : '未设币价'}
+                {price > 0 ? `$${totalValueUSD.toFixed(2)}` : '待开市'}
               </div>
-              {price > 0 && latestOnChainRemFT > 0 && initFT > 0 && (
-                <div className="card-sub mono" style={{ fontSize: 11 }}>
-                  链上现值 ${onChainValueUSD.toFixed(2)}
-                </div>
-              )}
             </div>
             {initFT > 0 && price > 0 && (
               <div>
@@ -925,7 +926,17 @@ export default function App() {
                           )}
                         </td>
                         <td className="mono" style={{ color: 'var(--gold)', fontWeight: 600 }}>
-                          {price > 0 && (dayRem > 0 || initFT > 0) ? `$${(dayRem * price).toFixed(2)}` : '—'}
+                          {(() => {
+                            const dp = d.priceUSD > 0 ? d.priceUSD : price;
+                            return dp > 0 && (dayRem > 0 || initFT > 0) ? (
+                              <>
+                                ${(dayRem * dp).toFixed(2)}
+                                <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>@${dp.toFixed(4)}</div>
+                              </>
+                            ) : (
+                              <span className="card-sub">{d.priceSource || '待开市'}</span>
+                            );
+                          })()}
                         </td>
                         <td className="mono">
                           {d.totalRounds}
@@ -939,9 +950,18 @@ export default function App() {
                         <td className="mono" style={{ color: d.stakeCostFT > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
                           {d.stakeCostFT.toFixed(2)}
                         </td>
-                        <td className="mono">{d.matchEarnFT.toFixed(2)}</td>
-                        <td className="mono">{d.selfLineageFT.toFixed(2)}</td>
-                        <td className="mono">{d.discipleAwardFT.toFixed(2)}</td>
+                        <td className="mono">
+                          {d.matchEarnFT.toFixed(2)}
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{d.matchEarnSource || '估算'}</div>
+                        </td>
+                        <td className="mono">
+                          {d.selfLineageFT.toFixed(2)}
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>D+2待领</div>
+                        </td>
+                        <td className="mono">
+                          {d.discipleAwardFT.toFixed(2)}
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>D+2待领</div>
+                        </td>
                         <td className="mono">
                           {d.bannerReleaseFT.toFixed(2)}
                           <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{d.bannerSource || '链上'}</div>
