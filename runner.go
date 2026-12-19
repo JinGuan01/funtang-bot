@@ -230,7 +230,13 @@ func (r *Runner) Refresh(ctx context.Context) error {
 		}
 
 		if r.ledger != nil {
-			r.ledger.ObserveSnapshot(rows)
+			rosterOnly := make([]*Pulse, 0, len(rows))
+			for _, row := range rows {
+				if row.InRoster {
+					rosterOnly = append(rosterOnly, row)
+				}
+			}
+			r.ledger.ObserveSnapshot(rosterOnly, master.Address)
 			ls := r.ledger.Summary()
 			netByAddr := make(map[string]string, len(ls.Accounts))
 			for _, a := range ls.Accounts {

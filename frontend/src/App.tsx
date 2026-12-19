@@ -646,38 +646,44 @@ export default function App() {
     <>
       <div className="kpi-grid">
         <div className="kpi-card">
-          <div className="kpi-label">统计日 (08:00换日)</div>
-          <div className="kpi-value mono">{view.ledger?.todayDay || '—'}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">今日净增 · FT</div>
-          <div className={`kpi-value mono ${(view.ledger?.todayNetFT || '').startsWith('-') ? 'neg' : 'pos'}`}>
-            {view.ledger?.todayNetFT || '0'}
-          </div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">今日基础 / 额外加局</div>
+          <div className="kpi-label">已录天数 / 累计场次</div>
           <div className="kpi-value mono">
-            {view.ledger?.todayBase || 0} / <span style={{ color: 'var(--gold)' }}>{view.ledger?.todayExtra || 0}</span>
+            {view.ledger?.recordedDays || 0} 天 · {view.ledger?.totalRoundsAll || 0} 局
           </div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">累计净增 · FT</div>
-          <div className={`kpi-value mono ${(view.ledger?.totalNetFT || '').startsWith('-') ? 'neg' : 'pos'}`}>
-            {view.ledger?.totalNetFT || '0'}
+          <div className="kpi-label">累计中帅旗（胜 / 负）</div>
+          <div className="kpi-value mono gold">
+            {view.ledger?.totalFlagsAll || 0}{' '}
+            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-muted)' }}>
+              ({view.ledger?.totalWinFlags || 0} 胜 / {view.ledger?.totalLoseFlags || 0} 负)
+            </span>
           </div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-label">全服宗门 / 封赏池</div>
-          <div className="kpi-value mono gold" style={{ fontSize: 16 }}>
-            {view.overview?.sectPrizePool || '0'} / {view.overview?.stipendPool || '0'}
+          <div className="kpi-label">累计质押投入消耗 · FT</div>
+          <div className="kpi-value mono neg">{view.ledger?.totalStakeCostFT || '0.00'}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-label">累计各项总收益 · FT</div>
+          <div className="kpi-value mono pos">{view.ledger?.totalIncomeFT || '0.00'}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-label">累计净消耗（投入−收益）</div>
+          <div className={`kpi-value mono ${(view.ledger?.cumNetCostFT || '').startsWith('-') ? 'pos' : 'neg'}`}>
+            {view.ledger?.cumNetCostFT || '0.00'}
           </div>
         </div>
       </div>
 
       <div className="card">
         <div className="card-header">
-          <div className="card-title"><BookOpen size={16} /> 每日收益账簿</div>
+          <div>
+            <div className="card-title"><BookOpen size={16} /> 每日收益与投入明细账簿（按 08:00 换日）</div>
+            <div className="card-sub">
+              质押投入消耗 = 当日中旗数 × 90 FT；当日盈亏 =（助阵&amp;主帅赚币 + 师承奖 + 徒弟奖 + 帅旗日赏 + 封赏 + 宗门大奖）− 质押投入消耗；新增/转入钱包余额不计入盈亏
+            </div>
+          </div>
           <button className="btn btn-sm" disabled={view.locked} onClick={() => act('/api/ledger/reset')}>
             重置统计基准
           </button>
@@ -686,30 +692,70 @@ export default function App() {
           <table className="roster">
             <thead>
               <tr>
-                <th>日期 (UTC / 08:00换日)</th>
-                <th>当日净增 FT</th>
-                <th>基础局数</th>
-                <th>额外加局</th>
-                <th>活跃帅旗数</th>
-                <th>当日领取记录</th>
+                <th>日期</th>
+                <th>第几天</th>
+                <th>当日盈亏 (FT)</th>
+                <th>游戏剩余币量</th>
+                <th>场次</th>
+                <th>当日中旗(胜/负)</th>
+                <th>累计帅旗</th>
+                <th>质押投入消耗</th>
+                <th>助阵&amp;主帅赚币</th>
+                <th>师承奖</th>
+                <th>徒弟奖</th>
+                <th>帅旗日赏</th>
+                <th>封赏/宗门奖</th>
+                <th>累计净消耗</th>
               </tr>
             </thead>
             <tbody>
               {(view.ledger?.days || []).length === 0 ? (
-                <tr><td colSpan={6} style={{ textAlign: 'center', padding: 18 }}>暂无历史日账簿</td></tr>
+                <tr><td colSpan={14} style={{ textAlign: 'center', padding: 18 }}>暂无历史日账簿</td></tr>
               ) : (
-                view.ledger.days.map((d) => (
-                  <tr key={d.day}>
-                    <td className="mono">{d.day}</td>
-                    <td className="mono" style={{ color: d.netDeltaFT.startsWith('-') ? 'var(--danger)' : 'var(--ok)' }}>
-                      {d.netDeltaFT}
-                    </td>
-                    <td className="mono">{d.baseRounds}</td>
-                    <td className="mono">{d.extraRounds}</td>
-                    <td className="mono">{d.activeBanners}</td>
-                    <td className="mono">{d.claimedFT} FT</td>
-                  </tr>
-                ))
+                view.ledger.days.map((d) => {
+                  const isNeg = d.netProfitFT < -0.0001;
+                  const isPos = d.netProfitFT > 0.0001;
+                  return (
+                    <tr key={d.day}>
+                      <td className="mono">{d.day}</td>
+                      <td className="mono card-sub">{d.dayIndex}</td>
+                      <td
+                        className="mono"
+                        style={{
+                          fontWeight: 700,
+                          color: isNeg ? 'var(--danger)' : isPos ? 'var(--ok)' : 'var(--text-muted)',
+                          background: isNeg ? 'var(--danger-soft)' : isPos ? 'var(--ok-soft)' : 'transparent',
+                        }}
+                      >
+                        {d.netDeltaFT}
+                      </td>
+                      <td className="mono">{d.remainingFT.toFixed(2)}</td>
+                      <td className="mono">
+                        {d.totalRounds}
+                        {d.extraRounds > 0 && <span className="badge badge-warn" style={{ marginLeft: 4 }}>+{d.extraRounds}</span>}
+                      </td>
+                      <td className="mono">
+                        <strong>{d.winFlagsToday + d.loseFlagsToday}</strong>{' '}
+                        <span className="card-sub">({d.winFlagsToday}/{d.loseFlagsToday})</span>
+                      </td>
+                      <td className="mono">{d.totalWinFlags + d.totalLoseFlags}</td>
+                      <td className="mono" style={{ color: d.stakeCostFT > 0 ? 'var(--danger)' : 'var(--text-muted)' }}>
+                        {d.stakeCostFT.toFixed(2)}
+                      </td>
+                      <td className="mono">{d.matchEarnFT.toFixed(2)}</td>
+                      <td className="mono">{d.selfLineageFT.toFixed(2)}</td>
+                      <td className="mono">{d.discipleAwardFT.toFixed(2)}</td>
+                      <td className="mono">
+                        {d.bannerReleaseFT.toFixed(2)}
+                        <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{d.bannerSource || '链上'}</div>
+                      </td>
+                      <td className="mono">{(d.stipendFT + d.sectPrizeFT).toFixed(2)}</td>
+                      <td className="mono" style={{ fontWeight: 600 }}>
+                        {d.cumNetCostFT.toFixed(2)}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

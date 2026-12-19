@@ -125,11 +125,29 @@ export interface LedgerEvent {
 
 export interface DailyLedger {
   day: string;
-  netDeltaFT: string;
+  dayIndex: number;
+  remainingFT: number;
   baseRounds: number;
   extraRounds: number;
-  claimedFT: string;
+  totalRounds: number;
+  winFlagsToday: number;
+  loseFlagsToday: number;
+  totalWinFlags: number;
+  totalLoseFlags: number;
   activeBanners: number;
+  stakeCostFT: number;
+  matchEarnFT: number;
+  bannerReleaseFT: number;
+  bannerSource: string;
+  selfLineageFT: number;
+  discipleAwardFT: number;
+  stipendFT: number;
+  sectPrizeFT: number;
+  totalIncomeFT: number;
+  netProfitFT: number;
+  cumNetCostFT: number;
+  claimedFT: number;
+  netDeltaFT: string;
 }
 
 export interface AccountLedger {
@@ -140,7 +158,17 @@ export interface AccountLedger {
 
 export interface LedgerSummary {
   todayDay: string;
+  recordedDays: number;
+  totalRoundsAll: number;
+  totalFlagsAll: number;
+  totalWinFlags: number;
+  totalLoseFlags: number;
+  totalStakeCostFT: string;
+  totalIncomeFT: string;
+  cumNetCostFT: string;
   todayNetFT: string;
+  todayStakeCostFT: string;
+  todayIncomeFT: string;
   todayClaimedFT: string;
   todayBase: number;
   todayExtra: number;

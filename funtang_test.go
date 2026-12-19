@@ -81,27 +81,41 @@ func TestLedgerTrackingAndExtraRounds(t *testing.T) {
 	tmp := filepath.Join(t.TempDir(), "test.ledger.json")
 	ls := LoadLedger(tmp)
 
-	a1 := common.HexToAddress("0x0000000000000000000000000000000000000001")
-	a2 := common.HexToAddress("0x0000000000000000000000000000000000000002")
+	master := common.HexToAddress("0x0000000000000000000000000000000000000001")
+	sub := common.HexToAddress("0x0000000000000000000000000000000000000002")
 	ft := func(n int64) *big.Int {
 		return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e18))
 	}
 
+	// Adding a wallet with 2030 FT and 0 games must NOT count as profit
 	ls.ObserveSnapshot([]*Pulse{
-		{Who: a1, Total: ft(1000), MatchesToday: 12, ActiveBanners: 2},
-		{Who: a2, Total: ft(500), MatchesToday: 15, ActiveBanners: 3},
-	})
+		{Who: master, Wallet: ft(22), MatchesToday: 0, InRoster: true},
+		{Who: sub, Wallet: ft(2030), MatchesToday: 0, InRoster: true, Mentor: master.Hex()},
+	}, master)
+	sum0 := ls.Summary()
+	if sum0.TodayNetFT != "0.00" || sum0.TotalStakeCostFT != "0.00" {
+		t.Fatalf("expected 0.00 profit when 0 games played, got net=%s cost=%s", sum0.TodayNetFT, sum0.TotalStakeCostFT)
+	}
+
+	// Playing 27 games total (12 base + 15 base+extra), with 1 win flag & 1 lose flag today:
+	// Stake cost = 2 * 90 = 180 FT
+	// Follower games = 25 * 0.9 = 22.5 FT; Captain cash = 13 + 3 = 16 FT -> MatchEarn = 38.5 FT
+	// Self lineage = 27 * 0.36 = 9.72 FT; Disciple award = 15 * 0.12 = 1.80 FT
+	// Banner on-chain = 10 FT -> TotalIncome = 60.02 FT -> Net = -119.98 FT
 	ls.ObserveSnapshot([]*Pulse{
-		{Who: a1, Total: ft(1120), MatchesToday: 12, ActiveBanners: 2},
-		{Who: a2, Total: ft(580), MatchesToday: 15, ActiveBanners: 3},
-	})
+		{Who: master, Wallet: ft(1000), MatchesToday: 12, WinFlagsToday: 1, WinFlags: 2, ActiveBanners: 2, BannerClaimable: ft(10), InRoster: true},
+		{Who: sub, Wallet: ft(500), MatchesToday: 15, LoseFlagsToday: 1, LoseFlags: 1, ActiveBanners: 3, Mentor: master.Hex(), InRoster: true},
+	}, master)
 
 	sum := ls.Summary()
 	if sum.TodayBase != 24 || sum.TodayExtra != 3 {
 		t.Fatalf("expected base=24 extra=3, got base=%d extra=%d", sum.TodayBase, sum.TodayExtra)
 	}
-	if sum.TodayNetFT != "+200" {
-		t.Fatalf("expected todayNetFT +200, got %s", sum.TodayNetFT)
+	if sum.TotalStakeCostFT != "180.00" {
+		t.Fatalf("expected stakeCost 180.00, got %s", sum.TotalStakeCostFT)
+	}
+	if sum.TodayNetFT != "-119.98" {
+		t.Fatalf("expected todayNetFT -119.98, got %s", sum.TodayNetFT)
 	}
 }
 

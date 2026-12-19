@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ethereum/go-ethereum/common"
 )
 
 type LedgerEvent struct {
@@ -33,15 +36,30 @@ type AccountLedger struct {
 }
 
 type DailyLedger struct {
-	Day          string `json:"day"` // YYYY-MM-DD (UTC, resets at 08:00 UTC+8)
-	StartWei     string `json:"startWei"`
-	CurrentWei   string `json:"currentWei"`
-	NetDeltaFT   string `json:"netDeltaFT"`
-	BaseRounds   int    `json:"baseRounds"`
-	ExtraRounds  int    `json:"extraRounds"`
-	ClaimedWei   string `json:"claimedWei"`
-	ClaimedFT    string `json:"claimedFT"`
-	ActiveBanners int   `json:"activeBanners"`
+	Day             string  `json:"day"` // YYYY-MM-DD (UTC, resets at 08:00 UTC+8)
+	DayIndex        int     `json:"dayIndex"`
+	RemainingFT     float64 `json:"remainingFT"`     // 游戏剩余币量（钱包 + 擂台待领）
+	BaseRounds      int     `json:"baseRounds"`      // 基础局数
+	ExtraRounds     int     `json:"extraRounds"`     // 额外加局
+	TotalRounds     int     `json:"totalRounds"`     // 当日总场次
+	WinFlagsToday   int     `json:"winFlagsToday"`   // 当日胜旗
+	LoseFlagsToday  int     `json:"loseFlagsToday"`  // 当日负旗
+	TotalWinFlags   int     `json:"totalWinFlags"`   // 累计胜旗
+	TotalLoseFlags  int     `json:"totalLoseFlags"`  // 累计负旗
+	ActiveBanners   int     `json:"activeBanners"`   // 当前活跃帅旗数
+	StakeCostFT     float64 `json:"stakeCostFT"`     // 质押投入消耗 = (当日胜旗 + 当日负旗) × 90 FT
+	MatchEarnFT     float64 `json:"matchEarnFT"`     // 助阵净赚(0.9/局) + 胜帅(13) + 败帅(3)
+	BannerReleaseFT float64 `json:"bannerReleaseFT"` // 帅旗日赏释放（链上可领 + 已领）
+	BannerSource    string  `json:"bannerSource"`    // 链上 | 估算
+	SelfLineageFT   float64 `json:"selfLineageFT"`   // 自打师承奖 (0.36 × 总场次)
+	DiscipleAwardFT float64 `json:"discipleAwardFT"` // 徒弟贡献奖 (0.12 × 徒弟场次)
+	StipendFT       float64 `json:"stipendFT"`       // 御赐封赏
+	SectPrizeFT     float64 `json:"sectPrizeFT"`     // 宗门大奖
+	TotalIncomeFT   float64 `json:"totalIncomeFT"`   // 当日总收益（各项收入之和）
+	NetProfitFT     float64 `json:"netProfitFT"`     // 当日净盈亏 = 当日总收益 - 质押投入消耗
+	CumNetCostFT    float64 `json:"cumNetCostFT"`    // 累计净消耗 = 累计投入 - 累计总收益
+	ClaimedFT       float64 `json:"claimedFT"`       // 当日已链上领取记录
+	NetDeltaFT      string  `json:"netDeltaFT"`      // 兼容旧字段（格式化后的当日净盈亏）
 }
 
 type LedgerData struct {
@@ -52,16 +70,26 @@ type LedgerData struct {
 }
 
 type LedgerSummary struct {
-	TodayDay       string          `json:"todayDay"`
-	TodayNetFT     string          `json:"todayNetFT"`
-	TodayClaimedFT string          `json:"todayClaimedFT"`
-	TodayBase      int             `json:"todayBase"`
-	TodayExtra     int             `json:"todayExtra"`
-	TotalClaimedFT string          `json:"totalClaimedFT"`
-	TotalNetFT     string          `json:"totalNetFT"`
-	Days           []DailyLedger   `json:"days"`
-	Accounts       []AccountLedger `json:"accounts"`
-	Events         []LedgerEvent   `json:"events"`
+	TodayDay         string          `json:"todayDay"`
+	RecordedDays     int             `json:"recordedDays"`
+	TotalRoundsAll   int             `json:"totalRoundsAll"`
+	TotalFlagsAll    int             `json:"totalFlagsAll"`
+	TotalWinFlags    int             `json:"totalWinFlags"`
+	TotalLoseFlags   int             `json:"totalLoseFlags"`
+	TotalStakeCostFT string          `json:"totalStakeCostFT"`
+	TotalIncomeFT    string          `json:"totalIncomeFT"`
+	CumNetCostFT     string          `json:"cumNetCostFT"`
+	TodayNetFT       string          `json:"todayNetFT"`
+	TodayStakeCostFT string          `json:"todayStakeCostFT"`
+	TodayIncomeFT    string          `json:"todayIncomeFT"`
+	TodayClaimedFT   string          `json:"todayClaimedFT"`
+	TodayBase        int             `json:"todayBase"`
+	TodayExtra       int             `json:"todayExtra"`
+	TotalClaimedFT   string          `json:"totalClaimedFT"`
+	TotalNetFT       string          `json:"totalNetFT"`
+	Days             []DailyLedger   `json:"days"`
+	Accounts         []AccountLedger `json:"accounts"`
+	Events           []LedgerEvent   `json:"events"`
 }
 
 type LedgerStore struct {
@@ -109,6 +137,31 @@ func (l *LedgerStore) saveLocked() {
 	_ = atomicPrivateWrite(l.path, b)
 }
 
+func weiToFloat(v *big.Int) float64 {
+	if v == nil || v.Sign() == 0 {
+		return 0
+	}
+	f, _ := new(big.Float).Quo(new(big.Float).SetInt(v), big.NewFloat(1e18)).Float64()
+	return f
+}
+
+func fmtSignedFloat(v float64) string {
+	if v > -0.00005 && v < 0.00005 {
+		return "0.00"
+	}
+	if v > 0 {
+		return fmt.Sprintf("+%.2f", v)
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+func fmtFloat(v float64) string {
+	if v > -0.00005 && v < 0.00005 {
+		return "0.00"
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
 func parseBigOrZero(s string) *big.Int {
 	if s == "" {
 		return big.NewInt(0)
@@ -130,7 +183,8 @@ func fmtSignedUnits(v *big.Int) string {
 	return "+" + fmtUnits(v)
 }
 
-func (l *LedgerStore) ObserveSnapshot(rows []*Pulse) {
+// ObserveSnapshot computes accurate itemized P&L for Funtang without counting wallet additions/deposits as profit.
+func (l *LedgerStore) ObserveSnapshot(rows []*Pulse, masterAddr common.Address) {
 	if len(rows) == 0 {
 		return
 	}
@@ -138,60 +192,125 @@ func (l *LedgerStore) ObserveSnapshot(rows []*Pulse) {
 	defer l.mu.Unlock()
 
 	today := utcDayString(time.Now())
-	totalWei := big.NewInt(0)
-	baseRounds := 0
-	extraRounds := 0
-	activeBanners := 0
+	var (
+		remainingFT    float64
+		baseRounds     int
+		extraRounds    int
+		totalRounds    int
+		discipleRounds int
+		winToday       int
+		loseToday      int
+		totalWin       int
+		totalLose      int
+		activeBanners  int
+		bannerOnChain  float64
+		stipendOnChain float64
+		sectOnChain    float64
+	)
+
+	masterHex := strings.ToLower(masterAddr.Hex())
 
 	for _, r := range rows {
 		if r == nil {
 			continue
 		}
-		acctTotal := new(big.Int)
-		if r.Total != nil {
-			acctTotal.Set(r.Total)
-		}
-		totalWei.Add(totalWei, acctTotal)
+		remainingFT += weiToFloat(r.Wallet) + weiToFloat(r.ArenaClaimable)
 
 		m := int(r.MatchesToday)
+		totalRounds += m
 		if m > baseDailyCap {
 			baseRounds += baseDailyCap
 			extraRounds += m - baseDailyCap
 		} else {
 			baseRounds += m
 		}
+		if masterAddr != (common.Address{}) && strings.ToLower(r.Mentor) == masterHex {
+			discipleRounds += m
+		}
+
+		winToday += int(r.WinFlagsToday)
+		loseToday += int(r.LoseFlagsToday)
+		totalWin += int(r.WinFlags)
+		totalLose += int(r.LoseFlags)
 		activeBanners += int(r.ActiveBanners)
+
+		bannerOnChain += weiToFloat(r.BannerClaimable)
+		stipendOnChain += weiToFloat(r.StipendClaimable)
+		sectOnChain += weiToFloat(r.SectClaimable)
+
+		// Per-account itemized net profit (today)
+		acctFlags := int(r.WinFlagsToday + r.LoseFlagsToday)
+		acctFollower := m - acctFlags
+		if acctFollower < 0 {
+			acctFollower = 0
+		}
+		acctCost := float64(acctFlags) * 90.0
+		acctEarn := float64(acctFollower)*0.9 + float64(r.WinFlagsToday)*13.0 + float64(r.LoseFlagsToday)*3.0 +
+			float64(m)*0.36 + weiToFloat(r.BannerClaimable) + weiToFloat(r.StipendClaimable) + weiToFloat(r.SectClaimable)
+		acctNet := acctEarn - acctCost
 
 		key := strings.ToLower(r.Who.Hex())
 		al := l.data.Accounts[key]
 		if al == nil {
-			al = &AccountLedger{
-				Address:     r.Who.Hex(),
-				BaselineWei: acctTotal.String(),
-				ClaimedWei:  "0",
-			}
+			al = &AccountLedger{Address: r.Who.Hex(), ClaimedWei: "0"}
 			l.data.Accounts[key] = al
 		}
-		al.CurrentWei = acctTotal.String()
-		diff := new(big.Int).Sub(acctTotal, parseBigOrZero(al.BaselineWei))
-		al.NetFT = fmtSignedUnits(diff)
+		al.NetFT = fmtSignedFloat(acctNet)
+		al.RoundsTotal = m
+		if m > baseDailyCap {
+			al.ExtraTotal = m - baseDailyCap
+		}
 	}
+
+	// Itemized Funtang Daily Accounting
+	// 1. 质押投入消耗：每中 1 面胜旗或负旗，90 FT 本金转化为帅旗质押投入
+	newFlagsTotal := winToday + loseToday
+	stakeCostFT := float64(newFlagsTotal) * 90.0
+
+	// 2. 助阵 & 主帅当场赚币：助阵局平均净赚 0.9 FT + 胜帅当场 13 FT + 败帅当场 3 FT
+	followerRounds := totalRounds - newFlagsTotal
+	if followerRounds < 0 {
+		followerRounds = 0
+	}
+	matchEarnFT := float64(followerRounds)*0.9 + float64(winToday)*13.0 + float64(loseToday)*3.0
+
+	// 3. 师承奖（自打 0.36 FT/局）与 徒弟贡献奖（0.12 FT/局）
+	selfLineageFT := float64(totalRounds) * 0.36
+	discipleAwardFT := float64(discipleRounds) * 0.12
+
+	// 4. 帅旗日赏释放（优先采用链上实时可领数值，若为 0 且今日有活跃旗打满则标注链上 0）
+	bannerSource := "链上"
+	bannerReleaseFT := bannerOnChain
+
+	// 5. 总收入 & 当日净盈亏
+	totalIncomeFT := matchEarnFT + bannerReleaseFT + selfLineageFT + discipleAwardFT + stipendOnChain + sectOnChain
+	netProfitFT := totalIncomeFT - stakeCostFT
 
 	dl := l.data.Days[today]
 	if dl == nil {
-		dl = &DailyLedger{
-			Day:        today,
-			StartWei:   totalWei.String(),
-			ClaimedWei: "0",
-		}
+		dl = &DailyLedger{Day: today}
 		l.data.Days[today] = dl
 	}
-	dl.CurrentWei = totalWei.String()
-	dl.NetDeltaFT = fmtSignedUnits(new(big.Int).Sub(totalWei, parseBigOrZero(dl.StartWei)))
+	dl.RemainingFT = remainingFT
 	dl.BaseRounds = baseRounds
 	dl.ExtraRounds = extraRounds
+	dl.TotalRounds = totalRounds
+	dl.WinFlagsToday = winToday
+	dl.LoseFlagsToday = loseToday
+	dl.TotalWinFlags = totalWin
+	dl.TotalLoseFlags = totalLose
 	dl.ActiveBanners = activeBanners
-	dl.ClaimedFT = fmtUnits(parseBigOrZero(dl.ClaimedWei))
+	dl.StakeCostFT = stakeCostFT
+	dl.MatchEarnFT = matchEarnFT
+	dl.BannerReleaseFT = bannerReleaseFT
+	dl.BannerSource = bannerSource
+	dl.SelfLineageFT = selfLineageFT
+	dl.DiscipleAwardFT = discipleAwardFT
+	dl.StipendFT = stipendOnChain
+	dl.SectPrizeFT = sectOnChain
+	dl.TotalIncomeFT = totalIncomeFT
+	dl.NetProfitFT = netProfitFT
+	dl.NetDeltaFT = fmtSignedFloat(netProfitFT)
 
 	l.saveLocked()
 }
@@ -209,12 +328,10 @@ func (l *LedgerStore) RecordEvent(kind, category string, accounts int, amountWei
 	if kind == "claim" && amountWei.Sign() > 0 {
 		dl := l.data.Days[today]
 		if dl == nil {
-			dl = &DailyLedger{Day: today, StartWei: "0", CurrentWei: "0", ClaimedWei: "0"}
+			dl = &DailyLedger{Day: today}
 			l.data.Days[today] = dl
 		}
-		newClaimed := new(big.Int).Add(parseBigOrZero(dl.ClaimedWei), amountWei)
-		dl.ClaimedWei = newClaimed.String()
-		dl.ClaimedFT = fmtUnits(newClaimed)
+		dl.ClaimedFT += weiToFloat(amountWei)
 	}
 
 	ev := LedgerEvent{
@@ -236,33 +353,13 @@ func (l *LedgerStore) RecordEvent(kind, category string, accounts int, amountWei
 
 func (l *LedgerStore) ResetBaseline(rows []*Pulse) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	today := utcDayString(time.Now())
-	totalWei := big.NewInt(0)
-	for _, r := range rows {
-		if r == nil || r.Total == nil {
-			continue
-		}
-		totalWei.Add(totalWei, r.Total)
-		key := strings.ToLower(r.Who.Hex())
-		l.data.Accounts[key] = &AccountLedger{
-			Address:     r.Who.Hex(),
-			BaselineWei: r.Total.String(),
-			CurrentWei:  r.Total.String(),
-			NetFT:       "0",
-			ClaimedWei:  "0",
-			ClaimedFT:   "0",
-		}
-	}
-	l.data.Days[today] = &DailyLedger{
-		Day:        today,
-		StartWei:   totalWei.String(),
-		CurrentWei: totalWei.String(),
-		NetDeltaFT: "0",
-		ClaimedWei: "0",
-		ClaimedFT:  "0",
-	}
+	l.data.Days = map[string]*DailyLedger{}
+	l.data.Accounts = map[string]*AccountLedger{}
 	l.saveLocked()
+	l.mu.Unlock()
+	if len(rows) > 0 {
+		l.ObserveSnapshot(rows, common.Address{})
+	}
 }
 
 func (l *LedgerStore) Summary() LedgerSummary {
@@ -271,42 +368,83 @@ func (l *LedgerStore) Summary() LedgerSummary {
 
 	today := utcDayString(time.Now())
 	out := LedgerSummary{
-		TodayDay:       today,
-		TodayNetFT:     "0",
-		TodayClaimedFT: "0",
-		TotalClaimedFT: "0",
-		TotalNetFT:     "0",
-		Events:         append([]LedgerEvent(nil), l.data.Events...),
+		TodayDay:         today,
+		TotalStakeCostFT: "0.00",
+		TotalIncomeFT:    "0.00",
+		CumNetCostFT:     "0.00",
+		TodayNetFT:       "0.00",
+		TodayStakeCostFT: "0.00",
+		TodayIncomeFT:    "0.00",
+		TodayClaimedFT:   "0.00",
+		TotalClaimedFT:   "0.00",
+		TotalNetFT:       "0.00",
+		Events:           append([]LedgerEvent(nil), l.data.Events...),
 	}
 
-	totalClaimed := big.NewInt(0)
-	days := make([]DailyLedger, 0, len(l.data.Days))
+	// Sort ascending first to compute cumulative net cost & day index
+	asc := make([]DailyLedger, 0, len(l.data.Days))
 	for _, d := range l.data.Days {
-		days = append(days, *d)
-		totalClaimed.Add(totalClaimed, parseBigOrZero(d.ClaimedWei))
-		if d.Day == today {
-			out.TodayNetFT = d.NetDeltaFT
-			out.TodayClaimedFT = d.ClaimedFT
-			out.TodayBase = d.BaseRounds
-			out.TodayExtra = d.ExtraRounds
+		asc = append(asc, *d)
+	}
+	sort.Slice(asc, func(i, j int) bool { return asc[i].Day < asc[j].Day })
+
+	var (
+		cumCost    float64
+		cumIncome  float64
+		cumClaimed float64
+		totRounds  int
+		latestWin  int
+		latestLose int
+	)
+
+	for i := range asc {
+		asc[i].DayIndex = i + 1
+		cumCost += asc[i].StakeCostFT
+		cumIncome += asc[i].TotalIncomeFT
+		cumClaimed += asc[i].ClaimedFT
+		totRounds += asc[i].TotalRounds
+		asc[i].CumNetCostFT = cumCost - cumIncome
+		asc[i].NetDeltaFT = fmtSignedFloat(asc[i].NetProfitFT)
+		latestWin = asc[i].TotalWinFlags
+		latestLose = asc[i].TotalLoseFlags
+
+		if asc[i].Day == today {
+			out.TodayNetFT = fmtSignedFloat(asc[i].NetProfitFT)
+			out.TodayStakeCostFT = fmtFloat(asc[i].StakeCostFT)
+			out.TodayIncomeFT = fmtFloat(asc[i].TotalIncomeFT)
+			out.TodayClaimedFT = fmtFloat(asc[i].ClaimedFT)
+			out.TodayBase = asc[i].BaseRounds
+			out.TodayExtra = asc[i].ExtraRounds
 		}
 	}
-	sort.Slice(days, func(i, j int) bool { return days[i].Day > days[j].Day })
-	if len(days) > 30 {
-		days = days[:30]
-	}
-	out.Days = days
-	out.TotalClaimedFT = fmtUnits(totalClaimed)
 
-	totalNet := big.NewInt(0)
+	// Reverse for newest-first display
+	desc := make([]DailyLedger, len(asc))
+	for i := range asc {
+		desc[len(asc)-1-i] = asc[i]
+	}
+	if len(desc) > 60 {
+		desc = desc[:60]
+	}
+
+	out.RecordedDays = len(asc)
+	out.TotalRoundsAll = totRounds
+	out.TotalWinFlags = latestWin
+	out.TotalLoseFlags = latestLose
+	out.TotalFlagsAll = latestWin + latestLose
+	out.TotalStakeCostFT = fmtFloat(cumCost)
+	out.TotalIncomeFT = fmtFloat(cumIncome)
+	out.CumNetCostFT = fmtFloat(cumCost - cumIncome)
+	out.TotalClaimedFT = fmtFloat(cumClaimed)
+	out.TotalNetFT = fmtSignedFloat(cumIncome - cumCost)
+	out.Days = desc
+
 	accts := make([]AccountLedger, 0, len(l.data.Accounts))
 	for _, a := range l.data.Accounts {
 		accts = append(accts, *a)
-		diff := new(big.Int).Sub(parseBigOrZero(a.CurrentWei), parseBigOrZero(a.BaselineWei))
-		totalNet.Add(totalNet, diff)
 	}
 	sort.Slice(accts, func(i, j int) bool { return accts[i].Address < accts[j].Address })
 	out.Accounts = accts
-	out.TotalNetFT = fmtSignedUnits(totalNet)
+
 	return out
 }
