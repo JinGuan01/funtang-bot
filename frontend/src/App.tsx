@@ -50,6 +50,9 @@ export default function App() {
   const [setupSelected, setSetupSelected] = useState<Set<string>>(new Set());
   const [setupInit, setSetupInit] = useState(false);
   const [expandedDay, setExpandedDay] = useState<string | null>(null);
+  const [syncMode, setSyncMode] = useState<'all' | 'today' | '7d' | 'range'>('all');
+  const [syncFrom, setSyncFrom] = useState('2026-12-19');
+  const [syncTo, setSyncTo] = useState('2026-12-20');
 
   const theme = view?.settings?.theme || 'light';
 
@@ -687,9 +690,51 @@ export default function App() {
               自动从链上回溯近 14 天及所有历史中旗日数据；质押投入消耗 = 中旗数 × 90 FT；当日盈亏 = 各项收益 − 质押投入消耗
             </div>
           </div>
-          <button className="btn btn-sm" disabled={view.locked} onClick={() => act('/api/ledger/reset')}>
-            重置统计基准
-          </button>
+          <div className="flex-row">
+            <select
+              className="select"
+              value={syncMode}
+              onChange={(e) => setSyncMode(e.target.value as 'all' | 'today' | '7d' | 'range')}
+            >
+              <option value="all">全部历史（开服至今）</option>
+              <option value="today">只更新今天</option>
+              <option value="7d">最近 7 天</option>
+              <option value="range">自定义日期区间</option>
+            </select>
+            {syncMode === 'range' && (
+              <>
+                <input
+                  className="input mono"
+                  type="date"
+                  value={syncFrom}
+                  onChange={(e) => setSyncFrom(e.target.value)}
+                />
+                <span className="card-sub">至</span>
+                <input
+                  className="input mono"
+                  type="date"
+                  value={syncTo}
+                  onChange={(e) => setSyncTo(e.target.value)}
+                />
+              </>
+            )}
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={busy || view.locked || !view.contract}
+              onClick={() =>
+                act('/api/ledger/sync', {
+                  mode: syncMode,
+                  fromDate: syncFrom,
+                  toDate: syncTo,
+                })
+              }
+            >
+              <RefreshCw size={13} /> 拉取链上数据
+            </button>
+            <button className="btn btn-sm" disabled={view.locked} onClick={() => act('/api/ledger/reset')}>
+              重置统计基准
+            </button>
+          </div>
         </div>
         <div className="table-wrap">
           <table className="roster">

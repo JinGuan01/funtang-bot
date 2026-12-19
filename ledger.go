@@ -318,14 +318,18 @@ func (l *LedgerStore) ObserveSnapshot(rows []*Pulse, masterAddr common.Address) 
 
 // ApplyOnChainHistory backfills and refreshes all historical days (including yesterday and earlier banner days)
 // plus per-account breakdowns for every day directly from BannerLedger & LineageLedger.
-func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, rows []*Pulse, masterAddr common.Address) {
+func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, rows []*Pulse, masterAddr common.Address, genesisUtcDay uint64) {
 	if len(hist) == 0 {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	todayDay := uint64(time.Now().UTC().Unix() / 86400)
+	nowUtcDay := uint64(time.Now().UTC().Unix() / 86400)
+	var todayContractDay uint64
+	if nowUtcDay >= genesisUtcDay {
+		todayContractDay = nowUtcDay - genesisUtcDay
+	}
 	byAddr := make(map[string]*Pulse, len(rows))
 	var currentRemFT float64
 	var totalWinAll, totalLoseAll, activeBannersAll int
@@ -340,20 +344,18 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 		activeBannersAll += int(r.ActiveBanners)
 	}
 
-	// Sort days ascending to compute running total flags per day
 	dayList := make([]uint64, 0, len(hist))
 	for d := range hist {
 		dayList = append(dayList, d)
 	}
 	sort.Slice(dayList, func(i, j int) bool { return dayList[i] < dayList[j] })
 
-	// Track per-account cumulative net profit across all historical days
 	acctCumNet := map[string]float64{}
 	var runWin, runLose int
 
 	for _, d := range dayList {
 		accts := hist[d]
-		dayStr := dayIndexToString(d)
+		dayStr := contractDayToDate(genesisUtcDay, d)
 		var (
 			baseR, extraR, totR, discR int
 			wToday, lToday             int
@@ -397,7 +399,7 @@ func (l *LedgerStore) ApplyOnChainHistory(hist map[uint64][]DailyAccountRow, row
 			dl = &DailyLedger{Day: dayStr}
 			l.data.Days[dayStr] = dl
 		}
-		if d == todayDay {
+		if d == todayContractDay {
 			dl.RemainingFT = currentRemFT
 			dl.ActiveBanners = activeBannersAll
 			if totalWinAll > runWin {

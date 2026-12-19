@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -30,19 +31,66 @@ type DailyAccountRow struct {
 	NetProfitFT     float64 `json:"netProfitFT"`
 }
 
-// FetchOnChainHistory reads exact banner details (Win 180 / Lose 90 + obtainedDay) and
-// historical daily games & lineage rewards for the past 14 UTC days from BannerLedger & LineageLedger.
-func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pulse, tag string) map[uint64][]DailyAccountRow {
+var genesisABI, _ = abi.JSON(strings.NewReader(`[
+  {"inputs":[],"name":"genesisUtcDay","outputs":[{"type":"uint256"}],"stateMutability":"view","type":"function"}
+]`))
+
+const defaultGenesisUtcDay uint64 = 20806 // 2026-12-19 on Anubis 6714
+
+func (s *Squad) GenesisUtcDay(ctx context.Context, cfg *Config) uint64 {
+	if cfg == nil {
+		return defaultGenesisUtcDay
+	}
+	data, err := genesisABI.Pack("genesisUtcDay")
+	if err != nil {
+		return defaultGenesisUtcDay
+	}
+	out, err := s.chain.Call(ctx, cfg.Arena, data)
+	if err != nil {
+		return defaultGenesisUtcDay
+	}
+	vals, err := genesisABI.Unpack("genesisUtcDay", out)
+	if err != nil || len(vals) == 0 {
+		return defaultGenesisUtcDay
+	}
+	if v, ok := vals[0].(*big.Int); ok && v != nil && v.Sign() > 0 {
+		return v.Uint64()
+	}
+	return defaultGenesisUtcDay
+}
+
+// FetchOnChainHistory reads exact banner details (Win 180 / Lose 90 + relative obtainedDay)
+// and daily games & lineage rewards for contract days in [fromDay, toDay].
+// Note: Funtang contracts index days relative to genesisUtcDay (Day 0 = opening day).
+func (s *Squad) FetchOnChainHistory(
+	ctx context.Context,
+	cfg *Config,
+	rows []*Pulse,
+	tag string,
+	genesisUtcDay uint64,
+	fromDay, toDay uint64,
+) map[uint64][]DailyAccountRow {
 	if len(rows) == 0 || cfg == nil {
 		return nil
 	}
 	if tag == "" {
 		tag = "latest"
 	}
-	todayDay := uint64(time.Now().UTC().Unix() / 86400)
+	nowUtcDay := uint64(time.Now().UTC().Unix() / 86400)
+	var todayContractDay uint64
+	if nowUtcDay >= genesisUtcDay {
+		todayContractDay = nowUtcDay - genesisUtcDay
+	}
+	if toDay > todayContractDay {
+		toDay = todayContractDay
+	}
+	if fromDay > toDay {
+		fromDay = toDay
+	}
+
 	winThreshold := new(big.Int).Mul(big.NewInt(120), big.NewInt(1e18))
 
-	// 1. Fetch all banners via BannerLedger.getBanner(who, index)
+	// 1. Fetch ALL banners via BannerLedger.getBanner(who, index)
 	type bannerReq struct {
 		rowIdx int
 		bIdx   uint64
@@ -62,17 +110,12 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 		}
 	}
 
-	// Track per-account, per-day win/lose flags and total banner claimed
 	type dayKey struct {
 		rowIdx int
 		day    uint64
 	}
 	dayWin := map[dayKey]int{}
 	dayLose := map[dayKey]int{}
-	activeDaysSet := map[uint64]bool{todayDay: true}
-	for d := uint64(0); d < 14 && todayDay >= d; d++ {
-		activeDaysSet[todayDay-d] = true
-	}
 
 	const rpcBatch = 40
 	for start := 0; start < len(bReqs); start += rpcBatch {
@@ -108,21 +151,18 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 				continue
 			}
 			obDay := obtainedDayBig.Uint64()
-			if obDay > 0 {
-				activeDaysSet[obDay] = true
-			}
 			br := bReqs[start+i]
 			r := rows[br.rowIdx]
 			isWin := miningRights.Cmp(winThreshold) >= 0
 			if isWin {
 				r.WinFlags++
-				if obDay == todayDay {
+				if obDay == todayContractDay {
 					r.WinFlagsToday++
 				}
 				dayWin[dayKey{br.rowIdx, obDay}]++
 			} else {
 				r.LoseFlags++
-				if obDay == todayDay {
+				if obDay == todayContractDay {
 					r.LoseFlagsToday++
 				}
 				dayLose[dayKey{br.rowIdx, obDay}]++
@@ -130,7 +170,17 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 		}
 	}
 
-	// 2. For roster accounts, fetch gamesPlayedOnDayOf & earnedOn across all candidate days
+	// 2. Build candidate relative days [fromDay..toDay] + ensure todayContractDay is queried for MatchesToday
+	daysSet := map[uint64]bool{todayContractDay: true}
+	for d := fromDay; d <= toDay; d++ {
+		daysSet[d] = true
+	}
+	days := make([]uint64, 0, len(daysSet))
+	for d := range daysSet {
+		days = append(days, d)
+	}
+	sort.Slice(days, func(i, j int) bool { return days[i] < days[j] })
+
 	var rosterIdx []int
 	for i, r := range rows {
 		if r != nil && r.InRoster {
@@ -140,14 +190,6 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 	if len(rosterIdx) == 0 {
 		return nil
 	}
-
-	days := make([]uint64, 0, len(activeDaysSet))
-	for d := range activeDaysSet {
-		if d > 0 {
-			days = append(days, d)
-		}
-	}
-	sort.Slice(days, func(i, j int) bool { return days[i] < days[j] })
 
 	type queryItem struct {
 		rowIdx int
@@ -163,7 +205,7 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 	dayGames := map[dayKey]int{}
 	dayLineage := map[dayKey]float64{}
 
-	const pairBatch = 20 // 20 items = 40 eth_call per batch
+	const pairBatch = 20
 	for start := 0; start < len(qItems); start += pairBatch {
 		end := min(start+pairBatch, len(qItems))
 		n := end - start
@@ -214,11 +256,16 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 		}
 	}
 
-	// 3. Assemble per-day account breakdown for every day that has activity (or today)
+	// Update today's MatchesToday on each Pulse row using exact contract day!
+	for _, ri := range rosterIdx {
+		rows[ri].MatchesToday = uint64(dayGames[dayKey{ri, todayContractDay}])
+	}
+
+	// 3. Assemble per-day account breakdown for [fromDay..toDay]
 	result := make(map[uint64][]DailyAccountRow)
-	for _, d := range days {
+	for d := fromDay; d <= toDay; d++ {
 		var acctRows []DailyAccountRow
-		hasAny := d == todayDay
+		hasAny := d == todayContractDay
 		for _, ri := range rosterIdx {
 			r := rows[ri]
 			k := dayKey{ri, d}
@@ -238,7 +285,7 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 			bannerRel := 0.0
 			stipend := 0.0
 			sectPrize := 0.0
-			if d == todayDay {
+			if d == todayContractDay {
 				bannerRel = weiToFloat(r.BannerClaimable)
 				stipend = weiToFloat(r.StipendClaimable)
 				sectPrize = weiToFloat(r.SectClaimable)
@@ -275,8 +322,20 @@ func (s *Squad) FetchOnChainHistory(ctx context.Context, cfg *Config, rows []*Pu
 	return result
 }
 
-func dayIndexToString(day uint64) string {
-	return time.Unix(int64(day)*86400, 0).UTC().Format("2006-01-02")
+func contractDayToDate(genesisUtcDay, contractDay uint64) string {
+	return time.Unix(int64(genesisUtcDay+contractDay)*86400, 0).UTC().Format("2006-01-02")
+}
+
+func dateToContractDay(dateStr string, genesisUtcDay uint64) (uint64, bool) {
+	t, err := time.Parse("2006-01-02", strings.TrimSpace(dateStr))
+	if err != nil {
+		return 0, false
+	}
+	u := uint64(t.UTC().Unix() / 86400)
+	if u < genesisUtcDay {
+		return 0, true
+	}
+	return u - genesisUtcDay, true
 }
 
 func isDiscipleOf(r *Pulse, master common.Address) bool {

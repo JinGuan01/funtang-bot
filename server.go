@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/batch/start", s.guard(s.handleBatchStart, true))
 	mux.HandleFunc("/api/batch/stop", s.guard(s.handleBatchStop, true))
 	mux.HandleFunc("/api/ledger/reset", s.guard(s.handleLedgerReset, true))
+	mux.HandleFunc("/api/ledger/sync", s.guard(s.handleLedgerSync, true))
 	mux.HandleFunc("/api/transaction/recover", s.guard(s.handleRecoverTransaction, true))
 	mux.HandleFunc("/api/", http.NotFound)
 	mux.Handle("/", uiHandler())
@@ -670,6 +671,25 @@ func (s *Server) handleLedgerReset(w http.ResponseWriter, r *http.Request) {
 	if s.ledger != nil {
 		s.ledger.ResetBaseline(s.st.Snapshot().Rows)
 		s.st.Logf("ok", "已重置收益账簿基准")
+	}
+	s.ok(w)
+}
+
+func (s *Server) handleLedgerSync(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Mode     string `json:"mode"`
+		FromDate string `json:"fromDate"`
+		ToDate   string `json:"toDate"`
+	}
+	if err := s.body(r, &req); err != nil {
+		s.fail(w, 400, err)
+		return
+	}
+	if err := s.busy("拉取链上账簿", func(ctx context.Context) error {
+		return s.run.SyncLedger(ctx, req.Mode, req.FromDate, req.ToDate)
+	}); err != nil {
+		s.fail(w, 400, err)
+		return
 	}
 	s.ok(w)
 }

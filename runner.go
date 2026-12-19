@@ -26,8 +26,9 @@ type Runner struct {
 	ks        *Keystore
 	st        *State
 
-	squad *Squad
-	cfg   *Config
+	squad      *Squad
+	cfg        *Config
+	genesisDay uint64
 }
 
 func NewRunner(c *Chain, ks *Keystore, st *State) *Runner {
@@ -229,7 +230,15 @@ func (r *Runner) Refresh(ctx context.Context) error {
 			Total:   fmtUnits(sumTotal),
 		}
 
-		hist := sq.FetchOnChainHistory(ctx, cfg, rows, tag)
+		if r.genesisDay == 0 {
+			r.genesisDay = sq.GenesisUtcDay(ctx, cfg)
+		}
+		nowUtcDay := uint64(time.Now().UTC().Unix() / 86400)
+		var todayContractDay uint64
+		if nowUtcDay >= r.genesisDay {
+			todayContractDay = nowUtcDay - r.genesisDay
+		}
+		hist := sq.FetchOnChainHistory(ctx, cfg, rows, tag, r.genesisDay, 0, todayContractDay)
 
 		if r.ledger != nil {
 			rosterOnly := make([]*Pulse, 0, len(rows))
@@ -239,7 +248,7 @@ func (r *Runner) Refresh(ctx context.Context) error {
 				}
 			}
 			if len(hist) > 0 {
-				r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address)
+				r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address, r.genesisDay)
 			} else {
 				r.ledger.ObserveSnapshot(rosterOnly, master.Address)
 			}
@@ -555,6 +564,70 @@ func (r *Runner) PlayOnce(ctx context.Context, who []common.Address) error {
 		}
 		r.st.Logf("ok", "入场成功：%d 号（交易 %s）", len(part), rec.TxHash.Hex())
 	}
+	return nil
+}
+
+func (r *Runner) SyncLedger(ctx context.Context, mode, fromDate, toDate string) error {
+	sq, master, err := r.ready()
+	if err != nil {
+		return err
+	}
+	cfg := r.Config()
+	if r.genesisDay == 0 {
+		r.genesisDay = sq.GenesisUtcDay(ctx, cfg)
+	}
+	nowUtcDay := uint64(time.Now().UTC().Unix() / 86400)
+	var todayContractDay uint64
+	if nowUtcDay >= r.genesisDay {
+		todayContractDay = nowUtcDay - r.genesisDay
+	}
+
+	var fromDay, toDay uint64
+	switch mode {
+	case "today":
+		fromDay, toDay = todayContractDay, todayContractDay
+	case "7d":
+		if todayContractDay >= 6 {
+			fromDay = todayContractDay - 6
+		}
+		toDay = todayContractDay
+	case "range":
+		fd, ok1 := dateToContractDay(fromDate, r.genesisDay)
+		td, ok2 := dateToContractDay(toDate, r.genesisDay)
+		if !ok1 || !ok2 {
+			return fmt.Errorf("日期格式须为 YYYY-MM-DD")
+		}
+		if fd > td {
+			fd, td = td, fd
+		}
+		fromDay, toDay = fd, td
+	default: // "all": from opening day (Day 0) to today
+		fromDay, toDay = 0, todayContractDay
+	}
+
+	snap := r.st.Snapshot()
+	if len(snap.Rows) == 0 {
+		if err := r.Refresh(ctx); err != nil {
+			return err
+		}
+		snap = r.st.Snapshot()
+	}
+	r.st.Logf("", "正在拉取链上账簿（%s ~ %s）…", contractDayToDate(r.genesisDay, fromDay), contractDayToDate(r.genesisDay, toDay))
+	hist := sq.FetchOnChainHistory(ctx, cfg, snap.Rows, "latest", r.genesisDay, fromDay, toDay)
+	if r.ledger != nil && len(hist) > 0 {
+		var rosterOnly []*Pulse
+		for _, row := range snap.Rows {
+			if row.InRoster {
+				rosterOnly = append(rosterOnly, row)
+			}
+		}
+		r.ledger.ApplyOnChainHistory(hist, rosterOnly, master.Address, r.genesisDay)
+		r.st.Set(func(v *View) {
+			v.Rows = snap.Rows
+			v.Ledger = r.ledger.Summary()
+		})
+	}
+	r.st.Logf("ok", "链上账簿拉取完成（覆盖 %d 天）", len(hist))
 	return nil
 }
 
