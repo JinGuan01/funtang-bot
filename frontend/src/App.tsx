@@ -53,6 +53,9 @@ export default function App() {
   const [syncMode, setSyncMode] = useState<'all' | 'today' | '7d' | 'range'>('all');
   const [syncFrom, setSyncFrom] = useState('2026-12-19');
   const [syncTo, setSyncTo] = useState('2026-12-20');
+  const [initialFTInput, setInitialFTInput] = useState<string>('');
+  const [tokenPriceInput, setTokenPriceInput] = useState<string>('');
+  const [valuationInit, setValuationInit] = useState(false);
 
   const theme = view?.settings?.theme || 'light';
 
@@ -78,6 +81,11 @@ export default function App() {
       if (!setupInit && s.seats && s.seats.length > 0) {
         setSetupSelected(new Set(s.seats.map((x) => x.address)));
         setSetupInit(true);
+      }
+      if (!valuationInit && s.settings) {
+        setInitialFTInput(s.settings.initialFT ? String(s.settings.initialFT) : '0');
+        setTokenPriceInput(s.settings.tokenPrice ? String(s.settings.tokenPrice) : '0');
+        setValuationInit(true);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -646,8 +654,94 @@ export default function App() {
     );
   };
 
-  const renderLedgerPanel = () => (
+  const renderLedgerPanel = () => {
+    const initFT = view.settings.initialFT || 0;
+    const price = view.settings.tokenPrice || 0;
+    const cumNetNum = parseFloat(view.ledger?.totalNetFT || '0') || 0;
+    const latestDayRemFT = view.ledger?.days?.[0]?.remainingFT || 0;
+    const theoryRemFT = Math.max(0, initFT + cumNetNum);
+    const displayRemFT = latestDayRemFT > 0 ? latestDayRemFT : theoryRemFT;
+    const totalValueUSD = displayRemFT * price;
+    const initialValueUSD = initFT * price;
+    const netValueUSD = cumNetNum * price;
+
+    return (
     <>
+      {/* 初始币量与币价估值条 */}
+      <div className="card">
+        <div className="card-header" style={{ marginBottom: 10 }}>
+          <div className="card-title"><Coins size={16} /> 本金与估值设置</div>
+          <div className="card-sub">
+            设置初始投入 FT 数量与当前币价（U），自动计算剩余币量与总价值（保存后持久生效）
+          </div>
+        </div>
+        <div className="flex-row" style={{ gap: 14 }}>
+          <label className="flex-row" style={{ gap: 6 }}>
+            <span className="card-sub">初始币量 (FT)</span>
+            <input
+              className="input mono"
+              type="number"
+              min={0}
+              step="any"
+              style={{ width: 120 }}
+              value={initialFTInput}
+              onChange={(e) => setInitialFTInput(e.target.value)}
+              placeholder="例如 3000"
+            />
+          </label>
+          <label className="flex-row" style={{ gap: 6 }}>
+            <span className="card-sub">FT 币价 (U)</span>
+            <input
+              className="input mono"
+              type="number"
+              min={0}
+              step="any"
+              style={{ width: 110 }}
+              value={tokenPriceInput}
+              onChange={(e) => setTokenPriceInput(e.target.value)}
+              placeholder="例如 0.15"
+            />
+          </label>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() =>
+              updateSettings({
+                initialFT: Math.max(0, parseFloat(initialFTInput) || 0),
+                tokenPrice: Math.max(0, parseFloat(tokenPriceInput) || 0),
+              })
+            }
+          >
+            保存本金与币价
+          </button>
+
+          <div className="flex-row" style={{ marginLeft: 'auto', gap: 18 }}>
+            <div>
+              <div className="card-sub">链上剩余 / 账面剩余 FT</div>
+              <div className="mono" style={{ fontWeight: 700, fontSize: 15 }}>
+                {latestDayRemFT.toFixed(2)}{' '}
+                <span className="card-sub" style={{ fontWeight: 400 }}>
+                  / {initFT > 0 ? theoryRemFT.toFixed(2) : '—'}
+                </span>
+              </div>
+            </div>
+            <div>
+              <div className="card-sub">当前总价值 (U)</div>
+              <div className="mono" style={{ fontWeight: 700, fontSize: 16, color: 'var(--gold)' }}>
+                {price > 0 ? `$${totalValueUSD.toFixed(2)}` : '未设币价'}
+              </div>
+            </div>
+            {initFT > 0 && price > 0 && (
+              <div>
+                <div className="card-sub">初始本金价值 (U)</div>
+                <div className="mono" style={{ fontWeight: 600, fontSize: 14 }}>
+                  ${initialValueUSD.toFixed(2)}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
       <div className="kpi-grid">
         <div className="kpi-card">
           <div className="kpi-label">已录天数 / 累计场次</div>
@@ -667,18 +761,33 @@ export default function App() {
         <div className="kpi-card">
           <div className="kpi-label">累计质押投入消耗 · FT</div>
           <div className="kpi-value mono neg">{view.ledger?.totalStakeCostFT || '0.00'}</div>
+          {price > 0 && (
+            <div className="card-sub mono">
+              ≈ ${((parseFloat(view.ledger?.totalStakeCostFT || '0') || 0) * price).toFixed(2)} U
+            </div>
+          )}
         </div>
         <div className="kpi-card">
           <div className="kpi-label">累计净收益（收益−消耗）</div>
           <div className={`kpi-value mono ${(view.ledger?.totalNetFT || '').startsWith('-') ? 'neg' : 'pos'}`}>
             {view.ledger?.totalNetFT || '0.00'}
           </div>
+          {price > 0 && (
+            <div className="card-sub mono">
+              ≈ {netValueUSD >= 0 ? `+$${netValueUSD.toFixed(2)}` : `-$${Math.abs(netValueUSD).toFixed(2)}`} U
+            </div>
+          )}
         </div>
         <div className="kpi-card">
           <div className="kpi-label">累计净投入（消耗−收益）</div>
           <div className={`kpi-value mono ${(view.ledger?.cumNetCostFT || '').startsWith('-') ? 'pos' : 'neg'}`}>
             {view.ledger?.cumNetCostFT || '0.00'}
           </div>
+          {price > 0 && (
+            <div className="card-sub mono">
+              ≈ ${((parseFloat(view.ledger?.cumNetCostFT || '0') || 0) * price).toFixed(2)} U
+            </div>
+          )}
         </div>
       </div>
 
@@ -933,7 +1042,8 @@ export default function App() {
         </div>
       </div>
     </>
-  );
+    );
+  };
 
   const renderSettingsPanel = () => (
     <>

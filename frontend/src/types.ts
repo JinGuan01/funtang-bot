@@ -33,6 +33,8 @@ export interface Settings {
   fixedSect: number; // 1..24
   queueFactionFilter: 'all' | 'wen' | 'wu' | 'alternate';
   autoSweepAfterRun: boolean;
+  initialFT: number;
+  tokenPrice: number;
   theme: 'light' | 'dark';
   all: boolean;
   selected: string[];

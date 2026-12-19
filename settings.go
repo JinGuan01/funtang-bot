@@ -23,6 +23,8 @@ type Settings struct {
 	FixedSect          int      `json:"fixedSect"`          // 1..24 (used when FactionStrategy == "fixed")
 	QueueFactionFilter string   `json:"queueFactionFilter"` // all | wen | wu | alternate
 	AutoSweepAfterRun  bool     `json:"autoSweepAfterRun"`  // 跑完自动归集 FT
+	InitialFT          float64  `json:"initialFT"`          // 初始投入 FT 数量
+	TokenPrice         float64  `json:"tokenPrice"`         // FT 单价 (U)
 	Theme              string   `json:"theme"`              // light | dark
 	All                bool     `json:"all"`
 	Selected           []string `json:"selected"`
@@ -99,6 +101,9 @@ func validateSettings(v Settings) error {
 	}
 	if v.ExtraRoundsLimit < 0 || v.ExtraRoundsLimit > 48 {
 		return fmt.Errorf("动态加局上限要在 0 到 48 之间")
+	}
+	if v.InitialFT < 0 || v.TokenPrice < 0 {
+		return fmt.Errorf("初始币量与币价不能为负数")
 	}
 	switch v.FactionStrategy {
 	case "balanced", "wen", "wu", "random", "fixed":

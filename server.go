@@ -300,6 +300,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		FixedSect          *int     `json:"fixedSect"`
 		QueueFactionFilter *string  `json:"queueFactionFilter"`
 		AutoSweepAfterRun  *bool    `json:"autoSweepAfterRun"`
+		InitialFT          *float64 `json:"initialFT"`
+		TokenPrice         *float64 `json:"tokenPrice"`
 		Theme              *string  `json:"theme"`
 		All                *bool    `json:"all"`
 		Selected           []string `json:"selected"`
@@ -335,6 +337,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.AutoSweepAfterRun != nil {
 			v.AutoSweepAfterRun = *req.AutoSweepAfterRun
+		}
+		if req.InitialFT != nil {
+			v.InitialFT = *req.InitialFT
+		}
+		if req.TokenPrice != nil {
+			v.TokenPrice = *req.TokenPrice
 		}
 		if req.Theme != nil {
 			v.Theme = *req.Theme
